@@ -19,18 +19,16 @@ RUSTUP_AUTO_INSTALL = "0"
 # Explicit mbx invocations avoid duplicating the Rust version from rust-toolchain.toml.
 mr-boxington = "1.31.0"
 
-# These tasks leave out --workspace: this virtual workspace defaults to all
-# members, and --workspace would override a -p passed on the command line.
 [tasks.build]
-description = "Build the workspace with all features; extra arguments go to cargo"
+description = "Build the crate with all features; extra arguments go to cargo"
 run = "mbx build --locked --all-features"
 
 [tasks.test]
-description = "Run workspace tests with all features, including doctests"
+description = "Run tests with all features, including doctests"
 run = "mbx test --locked --all-features"
 
 [tasks.test-no-default]
-description = "Run workspace tests without default features"
+description = "Run tests without default features"
 run = "mbx test --locked --no-default-features"
 
 # The lint tasks end in `-- -D warnings`, and mise appends a task's extra
@@ -41,13 +39,13 @@ run = "mbx test --locked --no-default-features"
 # expanding it bare leaves literal quotes on `--package=foo` and splits any
 # value containing a space.
 [tasks.lint]
-description = "Check all workspace targets with Clippy, all features; extra arguments go to cargo"
-usage = 'arg "<cargo_args>" var=#true required=#false help="Extra arguments for cargo clippy, such as -p"'
+description = "Check all targets with Clippy, all features; extra arguments go to cargo"
+usage = 'arg "<cargo_args>" var=#true required=#false help="Extra arguments for cargo clippy"'
 run = 'eval "set -- ${usage_cargo_args:-}"; mbx clippy --locked --all-targets --all-features "$@" -- -D warnings'
 
 [tasks.lint-no-default]
-description = "Check all workspace targets with Clippy, no default features; extra arguments go to cargo"
-usage = 'arg "<cargo_args>" var=#true required=#false help="Extra arguments for cargo clippy, such as -p"'
+description = "Check all targets with Clippy, no default features; extra arguments go to cargo"
+usage = 'arg "<cargo_args>" var=#true required=#false help="Extra arguments for cargo clippy"'
 run = 'eval "set -- ${usage_cargo_args:-}"; mbx clippy --locked --all-targets --no-default-features "$@" -- -D warnings'
 
 [tasks.build-benches]
@@ -55,15 +53,15 @@ description = "Compile benchmarks without running them"
 run = "mbx build --locked --all-features --benches"
 
 [tasks.bench]
-description = "Run benchmarks; extra arguments go to cargo, so -p and --bench can narrow the run"
+description = "Run benchmarks; extra arguments go to cargo, so --bench can narrow the run"
 run = "mbx bench --locked --all-features"
 
 [tasks.fmt]
-description = "Format the workspace in place"
+description = "Format the crate in place"
 run = "cargo fmt --all"
 
 [tasks.fmt-check]
-description = "Check formatting of the workspace"
+description = "Check formatting of the crate"
 run = "cargo fmt --all -- --check"
 
 [tasks.ci]

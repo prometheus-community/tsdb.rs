@@ -1,6 +1,6 @@
 # Contributing to tsdb.rs
 
-Contributions are welcome. This repository incubates experimental Rust crate(s) for reading and writing Prometheus TSDB data under the [Prometheus Code of Conduct](./CODE_OF_CONDUCT.md).
+Contributions are welcome. This repository incubates an experimental Rust crate (`prometheus-tsdb`) for reading and writing Prometheus TSDB data under the [Prometheus Code of Conduct](./CODE_OF_CONDUCT.md).
 
 ## Core rules
 
@@ -20,7 +20,7 @@ Contributions are welcome. This repository incubates experimental Rust crate(s) 
 ### Optional integrations
 
 - Keep the core `prometheus-tsdb` crate focused and lightweight.
-- Heavier optional integrations (such as future Apache DataFusion pluggability) should live behind opt-in features or separate workspace crates so core users do not pay their compile-time or dependency cost.
+- Heavier optional integrations (such as future Apache DataFusion pluggability) should live behind opt-in features or separate crates so core users do not pay their compile-time or dependency cost.
 
 ## Becoming a maintainer
 

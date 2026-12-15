@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Experimental Rust crate(s) for reading and writing Prometheus TSDB data. See [README.md](README.md) for scope and layout and [CONTRIBUTING.md](CONTRIBUTING.md) for contributor rules.
+Experimental Rust crate (`prometheus-tsdb`) for reading and writing Prometheus TSDB data. See [README.md](README.md) for scope and layout and [CONTRIBUTING.md](CONTRIBUTING.md) for contributor rules.
 
 ## Build tools
 
@@ -39,7 +39,7 @@ toolchain is far newer than the MSRV, so a feature that compiles locally can sti
 
 - **Human accountability**: Every change made by a bot or coding agent must be reviewed, understood, and owned by a human. Do not open unreviewed PRs.
 - **Minimize dependencies**: Do not add third-party dependencies unless clearly necessary and justified. Prefer small, focused implementations over pulling in new crates.
-- **Keep optional integrations isolated**: Keep core `crates/tsdb` lean. Optional integrations such as future Apache DataFusion pluggability should live in separate workspace crates or opt-in features rather than default dependencies of `prometheus-tsdb`.
+- **Keep optional integrations isolated**: Keep core `prometheus-tsdb` lean. Optional integrations such as future Apache DataFusion pluggability should live behind opt-in features or in separate crates rather than default dependencies.
 
 ## Test data
 
