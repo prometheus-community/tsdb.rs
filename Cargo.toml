@@ -13,6 +13,7 @@ exclude = [
     "/.github/",
     "/.gitignore",
     "/testdata/",
+    "/tools/",
     "/mise.*",
     "/rust-toolchain.toml",
     "/AGENTS.md",
