@@ -9,6 +9,15 @@ description = "Experimental Prometheus TSDB read/write crate (no-op skeleton)"
 readme = "README.md"
 keywords = ["prometheus", "tsdb", "metrics", "timeseries"]
 categories = ["database-implementations"]
+exclude = [
+    "/.github/",
+    "/.gitignore",
+    "/testdata/",
+    "/mise.*",
+    "/rust-toolchain.toml",
+    "/AGENTS.md",
+    "/CLAUDE.md",
+]
 
 [dependencies]
 
