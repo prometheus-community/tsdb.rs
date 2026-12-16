@@ -22,7 +22,9 @@ This is an early skeleton and folder layout may evolve as functionality lands.
 
 | Path | Scope |
 | :--- | :--- |
-| [`src`](./src) | `prometheus-tsdb` read/write crate source (currently a no-op skeleton). |
+| [`src`](./src) | `prometheus-tsdb` crate source (classic XOR float chunk encoding/decoding). |
+| [`benches`](./benches) | Microbenchmarks using `benchfmt.rs`. |
+| [`tests`](./tests) | Integration tests comparing Rust codec output against Go Prometheus fixtures. |
 | [`testdata`](./testdata) | Test fixtures and reference data generated from Go Prometheus ([details](./testdata/README.md)). |
 | [`tools`](./tools) | Go fixture generators run against pinned Go Prometheus commits. |
 
