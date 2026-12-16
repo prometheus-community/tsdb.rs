@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  # Full DWARF puts gigabytes of debuginfo in the cached build tree; line tables
+  # keep file and line numbers in backtraces at a fraction of the size.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+
+jobs:
+  rust:
+    name: Rust (fmt, clippy, test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Installs the compiler pinned in rust-toolchain.toml, resolved through
+      # mise.lock, so CI and local checkouts build with the same rustc.
+      - name: Install build tools
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          version: "2026.11.14"
+          # `mise-action` already exports `mise env`'s direct `.mise-bins` PATH.
+          # Prepending `~/.local/share/mise/shims` via `GITHUB_PATH` makes
+          # `mr-boxington-action` hydrate `.mbx-build-script-shims` with a mise
+          # shim instead of the real `mbx` binary, which fails when Cargo runs
+          # cached build scripts from `~/.cargo/registry`.
+          add_shims_to_path: false
+
+      # Caches mbx's portable object store keyed per compilation unit. The tool
+      # step above comes first because the cache key hashes the `rustc -vV` of
+      # the compiler on PATH.
+      - name: Cache Rust builds
+        uses: jdx/mr-boxington-action@03efec5a4a796908e6d590288858f9781069173b # v1.8.1
+        with:
+          github-cache-mode: objects
+          isolate-objects-cache: "true"
+
+      - name: Check formatting
+        run: mise run fmt-check
+      - name: Run clippy
+        run: mise run lint
+      - name: Run clippy (no default features)
+        run: mise run lint-no-default
+      # Every other step passes --all-targets or builds test harnesses, which
+      # unifies [dev-dependencies] features. A plain build is the only step
+      # that catches a crate relying on a feature only a dev-dependency turns
+      # on.
+      - name: Build (all features)
+        run: mise run build
+      - name: Run tests (all features)
+        run: mise run test
+      - name: Run tests (no default features)
+        run: mise run test-no-default
+
+  msrv:
+    name: MSRV (1.95)
+    runs-on: ubuntu-latest
+    # The MSRV floor in Cargo.toml, not the rust-toolchain.toml pin. Setting the
+    # toolchain here overrides that file for every rustup proxy in the job and
+    # matches the exact version installed below so rustup does not download it
+    # twice.
+    env:
+      RUSTUP_TOOLCHAIN: "1.95.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: "1.95.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Check MSRV (all features)
+        run: cargo check --workspace --all-targets --all-features
+      - name: Check MSRV (no default features)
+        run: cargo check --workspace --all-targets --no-default-features

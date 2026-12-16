@@ -1,0 +1,29 @@
+[package]
+name = "prometheus-tsdb"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+repository = "https://github.com/prometheus-community/tsdb.rs"
+description = "Experimental Prometheus TSDB read/write crate (no-op skeleton)"
+readme = "README.md"
+keywords = ["prometheus", "tsdb", "metrics", "timeseries"]
+categories = ["database-implementations"]
+exclude = [
+    "/.github/",
+    "/.gitignore",
+    "/testdata/",
+    "/mise.*",
+    "/rust-toolchain.toml",
+    "/AGENTS.md",
+    "/CLAUDE.md",
+]
+
+[dependencies]
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"
