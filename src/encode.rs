@@ -63,6 +63,36 @@ impl BitBytes {
     pub(crate) fn varint(&mut self, value: i64) {
         self.uvarint(((value as u64) << 1) ^ ((value >> 63) as u64));
     }
+
+    /// Append a Go `putVarbitInt` value: a one-terminated prefix, then the
+    /// value in the smallest of the 0, 3, 6, 9, 12, 18, 25, 56 or 64 bit buckets.
+    #[inline]
+    pub(crate) fn varbit(&mut self, value: i64) {
+        if value == 0 {
+            self.write(0, 1);
+            return;
+        }
+        for (index, width) in [3, 6, 9, 12, 18, 25, 56].into_iter().enumerate() {
+            if in_bits(value, width) {
+                let prefix_width = index as u32 + 2;
+                let prefix = (1_u64 << prefix_width) - 2;
+                let mask = (1_u64 << width) - 1;
+                self.write(
+                    (prefix << width) | ((value as u64) & mask),
+                    prefix_width + width,
+                );
+                return;
+            }
+        }
+        self.write(255, 8);
+        self.write(value as u64, 64);
+    }
+}
+
+// Go's `bitRange`: an asymmetric signed range of `bits` bits.
+#[inline]
+pub(crate) fn in_bits(value: i64, bits: u32) -> bool {
+    -((1i64 << (bits - 1)) - 1) <= value && value <= 1i64 << (bits - 1)
 }
 
 #[cfg(test)]
@@ -90,6 +120,66 @@ mod tests {
                 bytes[index / 8] |= u8::from(*bit) << (7 - index % 8);
             }
             assert_eq!(sink.bytes, bytes, "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn varbits_round_trip_every_bucket_boundary_at_every_bit_offset() {
+        // (value, expected total encoded bits including prefix) on both sides
+        // of every varbit bucket boundary.
+        let cases: &[(i64, usize)] = &[
+            (0, 1),
+            (1, 5),
+            (-3, 5),
+            (4, 5),
+            (-4, 9),
+            (5, 9),
+            (-31, 9),
+            (32, 9),
+            (-32, 13),
+            (33, 13),
+            (-255, 13),
+            (256, 13),
+            (-256, 17),
+            (257, 17),
+            (-2047, 17),
+            (2048, 17),
+            (-2048, 24),
+            (2049, 24),
+            (-131071, 24),
+            (131072, 24),
+            (-131072, 32),
+            (131073, 32),
+            (-16777215, 32),
+            (16777216, 32),
+            (-16777216, 64),
+            (16777217, 64),
+            (-36028797018963967, 64),
+            (36028797018963968, 64),
+            (-36028797018963968, 72),
+            (36028797018963969, 72),
+            (i64::MIN, 72),
+            (i64::MAX, 72),
+        ];
+        for lead in 0..8u32 {
+            let mut sink = BitBytes::default();
+            sink.write(0xff, lead);
+            for &(v, _) in cases {
+                sink.varbit(v);
+            }
+            let mut bits = crate::bits::Bits::new(&sink.bytes);
+            if lead > 0 {
+                bits.read(lead as u8).unwrap();
+            }
+            for &(v, expected_bits) in cases {
+                let before = bits.remaining_bits();
+                assert_eq!(bits.varbit_int().unwrap(), v, "lead {lead} signed {v}");
+                assert_eq!(
+                    before - bits.remaining_bits(),
+                    expected_bits,
+                    "lead {lead} signed {v} bit width"
+                );
+            }
         }
     }
 
