@@ -3,19 +3,25 @@
 `tools/generate-scalar-encoding-fixtures.go` invokes the real XOR
 and XOR2 appenders at Prometheus commit
 `bd517f6636ce1b6263dada9dfecb3fe92c84d96f`.
-Run from that Go checkout:
+Unpack the compressed JSON inputs first, run the generator from that Go
+checkout, and re-pack afterwards:
 
 ```sh
-go run /path/to/tsdb.rs/tools/generate-scalar-encoding-fixtures.go /path/to/tsdb.rs/testdata/scalar-replay/sizes.json /tmp/scalar-encoding.json
+./testdata/zst.sh unpack
+(cd /path/to/prometheus && go run /path/to/tsdb.rs/tools/generate-scalar-encoding-fixtures.go /path/to/tsdb.rs/testdata/scalar-replay/sizes.json /path/to/tsdb.rs/testdata/scalar-encoding.json)
+./testdata/zst.sh pack
 ```
 
-The 64 cases contain 188,136 input samples and 9,500 exact payload snapshots.
-They reuse the independent scalar replay inputs and add timestamp bucket
-boundaries, full unsigned timestamp deltas, minimum/maximum timestamps,
-exhaustive leading/trailing value-window combinations, start-difference
-varbit buckets, delayed first ST changes around index 127, empty chunks and
-the maximum 65,535-sample count. Values include ordinary floats, signed zero,
-infinities, stale markers and other NaN payloads. The generator also asserts
+The 46 cases (15 XOR, 31 XOR2) contain 182,538 input samples and 5,036 exact
+payload snapshots. They reuse the independent scalar replay inputs and add
+timestamp bucket boundaries (including unchanged values on `dod != 0`), full
+unsigned timestamp deltas, minimum/maximum timestamps, narrow-to-wide
+value-window sweeps covering all 64 `sigbits` widths, XOR2 window union and
+reuse/replacement boundaries (`union_extra` 4..7 and reuse extra 10..13 on both
+`dod == 0` and `dod != 0`), start-difference varbit buckets from the 3-bit lower
+bound upward, delayed first ST changes around index 127, empty chunks and the
+maximum 65,535-sample count. Values include ordinary floats, signed zero,
+`+Inf`/`-Inf`, stale markers and other NaN payloads. The generator also asserts
 that Go panics when appending a 65,536th sample.
 
 `tests/scalar_encoding.rs` compares Rust bytes, encoding tags and

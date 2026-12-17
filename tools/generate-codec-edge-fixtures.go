@@ -1,6 +1,6 @@
 // generate-codec-edge-fixtures emits JSON scalar codec payloads and exact sample oracles.
 // Run from Prometheus commit bd517f6636ce1b6263dada9dfecb3fe92c84d96f.
-// go run /path/to/tsdb.rs/tools/generate-codec-edge-fixtures.go > codec-edges.json.
+// go run /path/to/tsdb.rs/tools/generate-codec-edge-fixtures.go > /path/to/tsdb.rs/testdata/codec-edges.json
 package main
 
 import (

@@ -8,11 +8,11 @@ Do not edit them by hand.
 | --- | --- | --- |
 | `codec-edges.json` | `generate-codec-edge-fixtures.go` | `src/xor.rs` and `src/xor2.rs` unit tests |
 | `scalar-encoding.json.zst` | `generate-scalar-encoding-fixtures.go` ([details](SCALAR-ENCODING.md)) | `tests/scalar_encoding.rs` |
-| `scalar-replay/sizes.json.zst` | `generate-scalar-replay-fixtures.go`, not imported yet | `src/scalar_chunk.rs` unit tests, and input of `generate-scalar-encoding-fixtures.go` |
+| `scalar-replay/sizes.json.zst` | `generate-scalar-replay-fixtures.go -sizes-only` | `src/scalar_chunk.rs` unit tests, and input of `generate-scalar-encoding-fixtures.go` |
 
 ## Compressed JSON
 
 Large JSON files are stored as `*.json.zst` (`zstd -19`). Generators read and
 write plain JSON, so run `./zst.sh unpack` before regenerating and
-`./zst.sh pack` afterwards. Hashes in provenance records are of the
-decompressed JSON.
+`./zst.sh pack` afterwards. The unpacked JSON files are listed in `.gitignore`.
+Hashes in provenance records are of the decompressed JSON.
