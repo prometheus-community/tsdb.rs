@@ -1,1 +1,3 @@
 /target
+/testdata/scalar-encoding.json
+/testdata/scalar-replay/sizes.json
