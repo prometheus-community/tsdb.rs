@@ -192,6 +192,6 @@ mod tests {
             }
             tested += 1;
         }
-        assert!(tested > 0, "no XOR cases");
+        assert_eq!(tested, 7);
     }
 }

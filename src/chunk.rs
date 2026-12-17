@@ -368,13 +368,18 @@ mod tests {
         assert!(samples.next().is_none());
 
         // Truncated multi-sample body yields earlier samples, then UnexpectedEof, then fuses.
-        let (raw, _) = sample_xor_chunk();
+        let (raw, input) = sample_xor_chunk();
         let truncated = &raw[..raw.len() - 1];
         let mut samples = ChunkSamples::new(ChunkEncoding::Xor, truncated).unwrap();
+        let mut yielded = Vec::new();
         let mut saw_eof = false;
         for item in samples.by_ref() {
             match item {
-                Ok(_) => {}
+                Ok(sample) => yielded.push((
+                    sample.timestamp,
+                    sample.start_timestamp,
+                    sample.value.as_float().unwrap().to_bits(),
+                )),
                 Err(err) => {
                     assert!(matches!(err.kind(), ErrorKind::UnexpectedEof));
                     saw_eof = true;
@@ -383,6 +388,13 @@ mod tests {
             }
         }
         assert!(saw_eof);
+        assert!(!yielded.is_empty());
+        assert!(yielded.len() < input.len());
+        let expected_prefix: Vec<_> = input[..yielded.len()]
+            .iter()
+            .map(|s| (s.timestamp, s.start_timestamp, s.value.to_bits()))
+            .collect();
+        assert_eq!(yielded, expected_prefix);
         assert_eq!(samples.size_hint(), (0, Some(0)));
         assert!(samples.next().is_none());
         assert!(samples.next().is_none());

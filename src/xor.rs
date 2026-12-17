@@ -373,22 +373,23 @@ mod tests {
         }
     }
 
+    const ASYMMETRIC_DELTAS: &[u8] = &[
+        0, 9, 0, 64, 69, 0, 0, 0, 0, 0, 0, 192, 132, 61, 80, 0, 40, 0, 90, 0, 0, 208, 0, 23, 64, 0,
+        3, 160, 0, 5, 224, 0, 0, 0, 0, 1, 232, 72, 0,
+    ];
+
+    const ASYMMETRIC_DELTA_TIMESTAMPS: [i64; 9] = [
+        0, 1_000_000, 2_008_192, 3_008_193, 4_073_730, 5_073_732, 6_598_022, 7_598_025, 9_598_028,
+    ];
+
     #[test]
     fn asymmetric_delta_boundaries() {
-        let data = [
-            0, 9, 0, 64, 69, 0, 0, 0, 0, 0, 0, 192, 132, 61, 80, 0, 40, 0, 90, 0, 0, 208, 0, 23,
-            64, 0, 3, 160, 0, 5, 224, 0, 0, 0, 0, 1, 232, 72, 0,
-        ];
-        let expected = [
-            0, 1_000_000, 2_008_192, 3_008_193, 4_073_730, 5_073_732, 6_598_022, 7_598_025,
-            9_598_028,
-        ];
-        let samples = XorSamples::new(&data)
+        let samples = XorSamples::new(ASYMMETRIC_DELTAS)
             .unwrap()
             .collect::<Result<Vec<_>>>()
             .unwrap();
-        assert_eq!(samples.len(), expected.len());
-        for (sample, timestamp) in samples.iter().zip(expected) {
+        assert_eq!(samples.len(), ASYMMETRIC_DELTA_TIMESTAMPS.len());
+        for (sample, timestamp) in samples.iter().zip(ASYMMETRIC_DELTA_TIMESTAMPS) {
             assert_eq!(sample.timestamp, timestamp);
             assert_eq!(sample.value, 42.0);
         }
@@ -436,10 +437,9 @@ mod tests {
         assert_eq!(samples[1].value, 2.0);
     }
 
-    #[test]
-    fn all_truncations_fail_and_fuse() {
-        for end in 0..SIMPLE.len() {
-            let result = XorSamples::new(&SIMPLE[..end]);
+    fn assert_all_truncations_fail_and_fuse(data: &[u8], expected: &[(i64, u64)]) {
+        for end in 0..data.len() {
+            let result = XorSamples::new(&data[..end]);
             if end < 2 {
                 assert!(matches!(
                     result.as_ref().map_err(|e| e.kind()),
@@ -448,20 +448,52 @@ mod tests {
                 continue;
             }
             let mut samples = result.unwrap();
+            let mut yielded = Vec::new();
             loop {
-                match samples
-                    .next()
-                    .as_ref()
-                    .map(|r| r.as_ref().map_err(|e| e.kind()))
-                {
-                    Some(Ok(_)) => {}
-                    Some(Err(ErrorKind::UnexpectedEof)) => break,
+                match samples.next() {
+                    Some(Ok(sample)) => {
+                        yielded.push((sample.timestamp, sample.value.to_bits()));
+                    }
+                    Some(Err(err)) if matches!(err.kind(), ErrorKind::UnexpectedEof) => break,
                     other => panic!("unexpected result for length {end}: {other:?}"),
                 }
             }
+            assert!(yielded.len() < expected.len(), "length {end}");
+            assert_eq!(yielded, expected[..yielded.len()], "length {end}");
             assert!(samples.next().is_none());
             assert!(samples.next().is_none());
         }
+    }
+
+    #[test]
+    fn all_truncations_fail_and_fuse() {
+        let simple_expected = [
+            (-1000, 1.0f64.to_bits()),
+            (-500, 1.0f64.to_bits()),
+            (0, 2.0f64.to_bits()),
+            (500, 3.0f64.to_bits()),
+        ];
+        assert_all_truncations_fail_and_fuse(SIMPLE, &simple_expected);
+
+        let asymmetric_expected: Vec<_> = ASYMMETRIC_DELTA_TIMESTAMPS
+            .into_iter()
+            .map(|t| (t, 42.0f64.to_bits()))
+            .collect();
+        assert_all_truncations_fail_and_fuse(ASYMMETRIC_DELTAS, &asymmetric_expected);
+    }
+
+    fn negative_delta_payload() -> Vec<u8> {
+        // Go-style decreasing timestamp: t = 100, 105 (delta = 5), then dod = -10
+        // wraps unsigned delta to u64::MAX - 4, which Rust rejects as InvalidData.
+        let mut out = crate::encode::BitBytes::default();
+        out.write(3, 16);
+        out.varint(100);
+        out.write(0, 64);
+        out.uvarint(5);
+        out.write(0, 1);
+        out.write((0b10 << 14) | ((-10i64 as u64) & 0x3fff), 16);
+        out.write(0, 1);
+        out.bytes
     }
 
     #[test]
@@ -486,6 +518,20 @@ mod tests {
         ];
         let mut samples = XorSamples::new(&data).unwrap();
         assert_eq!(samples.next().unwrap().unwrap().timestamp, i64::MAX);
+        assert!(matches!(
+            samples
+                .next()
+                .as_ref()
+                .map(|r| r.as_ref().map_err(|e| e.kind())),
+            Some(Err(ErrorKind::InvalidData(_)))
+        ));
+        assert!(samples.next().is_none());
+
+        // Negative delta via negative dod (Go decreasing-timestamp divergence).
+        let neg = negative_delta_payload();
+        let mut samples = XorSamples::new(&neg).unwrap();
+        assert_eq!(samples.next().unwrap().unwrap().timestamp, 100);
+        assert_eq!(samples.next().unwrap().unwrap().timestamp, 105);
         assert!(matches!(
             samples
                 .next()
@@ -551,10 +597,9 @@ mod tests {
         .collect();
         inputs.push(SIMPLE.to_vec());
         // Asymmetric 14/17/20/64-bit dod boundaries.
-        inputs.push(vec![
-            0, 9, 0, 64, 69, 0, 0, 0, 0, 0, 0, 192, 132, 61, 80, 0, 40, 0, 90, 0, 0, 208, 0, 23,
-            64, 0, 3, 160, 0, 5, 224, 0, 0, 0, 0, 1, 232, 72, 0,
-        ]);
+        inputs.push(ASYMMETRIC_DELTAS.to_vec());
+        // Go-style decreasing timestamp (negative dod wrapping delta).
+        inputs.push(negative_delta_payload());
         // The third sample has dod 0 and the invalid window 31 + 64.
         inputs.push(vec![0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0x3f, 0x80]);
         // The third sample keeps the delta of one and overflows i64::MAX.
