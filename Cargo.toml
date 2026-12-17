@@ -12,7 +12,7 @@ categories = ["database-implementations", "encoding"]
 exclude = [
     "/.github/",
     "/.gitignore",
-    "/testdata/",
+    "/benches/",
     "/tools/",
     "/mise.*",
     "/rust-toolchain.toml",
