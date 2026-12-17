@@ -1,7 +1,7 @@
 use crate::ErrorKind;
 use std::{borrow::Cow, fmt, iter::FusedIterator};
 
-use crate::{FloatChunkEncoding, Result, Sample, SampleValue, XorSamples};
+use crate::{FloatChunkEncoding, Result, Sample, SampleValue, Xor2Samples, XorSamples};
 
 /// Wire encoding tag of a Prometheus chunk payload, like Go's `chunkenc.Encoding`.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -10,6 +10,8 @@ use crate::{FloatChunkEncoding, Result, Sample, SampleValue, XorSamples};
 pub enum ChunkEncoding {
     /// Classic XOR float encoding (tag 1), without start timestamps.
     Xor = 1,
+    /// XOR2 float encoding (tag 4), with start timestamps.
+    Xor2 = 4,
 }
 
 impl ChunkEncoding {
@@ -21,6 +23,7 @@ impl ChunkEncoding {
     const fn header_length(self) -> usize {
         match self {
             Self::Xor => 2,
+            Self::Xor2 => 3,
         }
     }
 }
@@ -35,6 +38,7 @@ impl From<FloatChunkEncoding> for ChunkEncoding {
     fn from(encoding: FloatChunkEncoding) -> Self {
         match encoding {
             FloatChunkEncoding::Xor => Self::Xor,
+            FloatChunkEncoding::Xor2 => Self::Xor2,
         }
     }
 }
@@ -45,6 +49,7 @@ impl TryFrom<u8> for ChunkEncoding {
     fn try_from(tag: u8) -> Result<Self> {
         match tag {
             1 => Ok(Self::Xor),
+            4 => Ok(Self::Xor2),
             other => Err(ErrorKind::UnsupportedEncoding(other).into()),
         }
     }
@@ -54,14 +59,16 @@ impl fmt::Display for ChunkEncoding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Xor => f.write_str("XOR"),
+            Self::Xor2 => f.write_str("XOR2"),
         }
     }
 }
 
 /// A fallible iterator over any supported Prometheus chunk payload.
 ///
-/// Accepts [`ChunkEncoding::Xor`] (tag 1). The payload includes its
-/// sample-count header, but excludes segment framing and CRC32C.
+/// Accepts [`ChunkEncoding::Xor`] (tag 1) and [`ChunkEncoding::Xor2`] (tag 4).
+/// The payload includes its sample-count header, but excludes segment framing
+/// and CRC32C.
 #[derive(Clone, Debug)]
 pub struct ChunkSamples<'a> {
     decoder: Decoder<'a>,
@@ -71,6 +78,7 @@ pub struct ChunkSamples<'a> {
 #[derive(Clone, Debug)]
 enum Decoder<'a> {
     Xor(XorSamples<'a>),
+    Xor2(Xor2Samples<'a>),
 }
 
 impl<'a> ChunkSamples<'a> {
@@ -82,6 +90,7 @@ impl<'a> ChunkSamples<'a> {
     fn from_storage(encoding: ChunkEncoding, data: Cow<'a, [u8]>, offset: usize) -> Result<Self> {
         let decoder = match encoding {
             ChunkEncoding::Xor => Decoder::Xor(XorSamples::from_storage(data, offset)?),
+            ChunkEncoding::Xor2 => Decoder::Xor2(Xor2Samples::from_storage(data, offset)?),
         };
         Ok(Self { decoder })
     }
@@ -91,6 +100,7 @@ impl<'a> ChunkSamples<'a> {
     pub fn into_owned(self) -> ChunkSamples<'static> {
         let decoder = match self.decoder {
             Decoder::Xor(it) => Decoder::Xor(it.into_owned()),
+            Decoder::Xor2(it) => Decoder::Xor2(it.into_owned()),
         };
         ChunkSamples { decoder }
     }
@@ -103,12 +113,14 @@ impl Iterator for ChunkSamples<'_> {
     fn next(&mut self) -> Option<Self::Item> {
         match &mut self.decoder {
             Decoder::Xor(it) => Some(it.next()?.map(|sample| sample.map(SampleValue::Float))),
+            Decoder::Xor2(it) => Some(it.next()?.map(|sample| sample.map(SampleValue::Float))),
         }
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
         match &self.decoder {
             Decoder::Xor(it) => it.size_hint(),
+            Decoder::Xor2(it) => it.size_hint(),
         }
     }
 }
@@ -129,7 +141,8 @@ impl<'a> EncodedChunk<'a> {
     /// Encode up to 65,535 scalar samples in nondecreasing timestamp order.
     ///
     /// Equal timestamps and exact floating-point bits are retained. XOR ignores
-    /// start timestamps. An empty input produces an empty chunk. Reversed
+    /// start timestamps; XOR2 stores them, encoding `None` as unknown (zero on
+    /// the wire). An empty input produces an empty chunk. Reversed
     /// timestamps and excess samples return errors without producing a partial
     /// chunk.
     pub fn from_float_samples(
@@ -251,6 +264,15 @@ mod tests {
         );
         assert_eq!(ChunkEncoding::Xor.to_string(), "XOR");
 
+        assert_eq!(ChunkEncoding::try_from(4).unwrap(), ChunkEncoding::Xor2);
+        assert_eq!(ChunkEncoding::Xor2.as_u8(), 4);
+        assert_eq!(u8::from(ChunkEncoding::Xor2), 4);
+        assert_eq!(
+            ChunkEncoding::from(FloatChunkEncoding::Xor2),
+            ChunkEncoding::Xor2
+        );
+        assert_eq!(ChunkEncoding::Xor2.to_string(), "XOR2");
+
         for tag in [0u8, 255u8] {
             assert!(matches!(
                 ChunkEncoding::try_from(tag).as_ref().map_err(|e| e.kind()),
@@ -347,6 +369,81 @@ mod tests {
                 Err(ErrorKind::UnexpectedEof)
             ));
         }
+        for short in [&[][..], &[0], &[0, 0]] {
+            assert!(matches!(
+                EncodedChunk::new(ChunkEncoding::Xor2, short)
+                    .as_ref()
+                    .map_err(|e| e.kind()),
+                Err(ErrorKind::UnexpectedEof)
+            ));
+            assert!(matches!(
+                EncodedChunk::from_bytes(ChunkEncoding::Xor2, short.to_vec())
+                    .as_ref()
+                    .map_err(|e| e.kind()),
+                Err(ErrorKind::UnexpectedEof)
+            ));
+            assert!(matches!(
+                ChunkSamples::new(ChunkEncoding::Xor2, short)
+                    .as_ref()
+                    .map_err(|e| e.kind()),
+                Err(ErrorKind::UnexpectedEof)
+            ));
+        }
+    }
+
+    #[test]
+    fn xor2_chunk_samples_into_owned_and_truncation_fusing() {
+        let input = [
+            Sample {
+                timestamp: 1_000,
+                start_timestamp: NonZeroI64::new(500),
+                value: 1.5,
+            },
+            Sample {
+                timestamp: 2_000,
+                start_timestamp: NonZeroI64::new(600),
+                value: -0.0,
+            },
+            Sample {
+                timestamp: 3_000,
+                start_timestamp: NonZeroI64::new(600),
+                value: 42.25,
+            },
+        ];
+        let raw = EncodedChunk::from_float_samples(FloatChunkEncoding::Xor2, input.iter().copied())
+            .unwrap()
+            .bytes()
+            .to_vec();
+        let owned = {
+            let mut samples = ChunkSamples::new(ChunkEncoding::Xor2, &raw).unwrap();
+            assert_eq!(samples.size_hint(), (0, Some(3)));
+            let first = samples.next().unwrap().unwrap();
+            assert_eq!(first.timestamp, 1_000);
+            assert_eq!(first.start_timestamp, NonZeroI64::new(500));
+            assert_eq!(first.value.as_float().unwrap().to_bits(), 1.5_f64.to_bits());
+            samples.into_owned()
+        };
+        drop(raw);
+        let rest = collect_floats(owned);
+        assert_eq!(
+            rest,
+            vec![
+                (2_000, NonZeroI64::new(600), (-0.0_f64).to_bits()),
+                (3_000, NonZeroI64::new(600), 42.25_f64.to_bits()),
+            ]
+        );
+
+        let chunk = EncodedChunk::new(ChunkEncoding::Xor2, &[0, 1, 0]).unwrap();
+        assert_eq!(chunk.num_samples(), 1);
+        let mut samples = chunk.samples().unwrap();
+        assert!(matches!(
+            samples
+                .next()
+                .as_ref()
+                .map(|r| r.as_ref().map_err(|e| e.kind())),
+            Some(Err(ErrorKind::UnexpectedEof))
+        ));
+        assert!(samples.next().is_none());
     }
 
     #[test]
