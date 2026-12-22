@@ -12,7 +12,7 @@ checkout, and re-pack afterwards:
 ./testdata/zst.sh pack
 ```
 
-The 46 cases (15 XOR, 31 XOR2) contain 182,538 input samples and 5,036 exact
+The 48 cases (16 XOR, 32 XOR2) contain 182,542 input samples and 5,042 exact
 payload snapshots. They reuse the independent scalar replay inputs and add
 timestamp bucket boundaries (including unchanged values on `dod != 0`), full
 unsigned timestamp deltas, minimum/maximum timestamps, narrow-to-wide

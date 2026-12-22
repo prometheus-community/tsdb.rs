@@ -22,8 +22,8 @@ func must(err error) {
 }
 
 type point struct {
-	Time  int64  `json:"time"`
 	Start int64  `json:"start"`
+	Time  int64  `json:"time"`
 	Bits  string `json:"bits"`
 }
 type snapshot struct {
@@ -37,7 +37,7 @@ type testcase struct {
 	Snapshots []snapshot `json:"snapshots"`
 }
 
-func p(t, st int64, bits uint64) point { return point{t, st, fmt.Sprintf("%016x", bits)} }
+func p(st, t int64, bits uint64) point { return point{st, t, fmt.Sprintf("%016x", bits)} }
 func main() {
 	if len(os.Args) != 3 {
 		panic("usage: go run generate-scalar-encoding-fixtures.go SCALAR_SIZES_JSON OUTPUT_JSON")
@@ -51,14 +51,18 @@ func main() {
 	must(err)
 	var cases []testcase
 	must(json.Unmarshal(input, &cases))
+	// 1 is chunkenc.EncXOR and 4 is chunkenc.EncXOR2.
 	for _, enc := range []uint8{1, 4} {
 		add := func(name string, points []point) {
 			cases = append(cases, testcase{Name: name, Encoding: enc, Points: points})
 		}
 		add("empty", []point{})
-		add("min-to-max", []point{p(math.MinInt64, math.MaxInt64, 0), p(-1, math.MinInt64, 1), p(math.MaxInt64, -1, math.MaxUint64)})
-		add("full-unsigned-delta", []point{p(math.MinInt64, 1, 0), p(math.MaxInt64, math.MinInt64, 0), p(math.MaxInt64, math.MaxInt64, 1)})
-		add("max-first", []point{p(math.MaxInt64, math.MinInt64, 0x7ff0000000000002)})
+		add("min-to-max", []point{p(math.MaxInt64, math.MinInt64, 0), p(math.MinInt64, -1, 1), p(-1, math.MaxInt64, math.MaxUint64)})
+		// The start timestamp is far from the previous timestamp here, unlike in
+		// min-to-max, where they are equal from the second sample on.
+		add("min-to-max-direct", []point{p(math.MaxInt64, math.MinInt64, 0), p(-1, math.MaxInt64, math.MaxUint64)})
+		add("full-unsigned-delta", []point{p(1, math.MinInt64, 0), p(math.MinInt64, math.MaxInt64, 0), p(math.MaxInt64, math.MaxInt64, 1)})
+		add("max-first", []point{p(math.MinInt64, math.MaxInt64, 0x7ff0000000000002)})
 		var points []point
 		var t int64
 		delta := int64(1 << 40)
@@ -76,7 +80,7 @@ func main() {
 			for _, value := range values {
 				delta += dod
 				t += delta
-				points = append(points, p(t, 0, value))
+				points = append(points, p(0, t, value))
 			}
 		}
 		add("timestamp-buckets", points)
@@ -92,7 +96,7 @@ func main() {
 				for _, mask := range []uint64{d, d, 0, d >> 1, d << 1} {
 					value ^= mask
 					t += int64(1 + (trailing % 3))
-					points = append(points, p(t, 0, value))
+					points = append(points, p(0, t, value))
 				}
 			}
 		}
@@ -108,21 +112,21 @@ func main() {
 			d := uint64(1)<<32 | uint64(1)<<uint(trailing)
 			value ^= d
 			t += 10
-			points = append(points, p(t, 0, value))
+			points = append(points, p(0, t, value))
 		}
 		for sigbits := 34; sigbits <= 64; sigbits++ {
 			leading := 64 - sigbits
 			d := uint64(1)<<uint(63-leading) | 1
 			value ^= d
 			t += 10
-			points = append(points, p(t, 0, value))
+			points = append(points, p(0, t, value))
 		}
 		add("sigbits-sweep", points)
 
 		if enc == 4 {
 			// Exercise XOR2 window union_extra (<=5 on dod==0, <=6 on dod!=0) and
 			// reuse-vs-narrowing (<=11 on dod==0, <=12 on dod!=0) boundaries.
-			points = []point{p(0, 0, 0), p(100, 0, 0)}
+			points = []point{p(0, 0, 0), p(0, 100, 0)}
 			t = 100
 			tDelta := int64(100)
 			value = 0
@@ -130,7 +134,7 @@ func main() {
 				tDelta += dod
 				t += tDelta
 				value ^= mask
-				points = append(points, p(t, 0, value))
+				points = append(points, p(0, t, value))
 			}
 			resetWindow := func(leading, trailing uint) {
 				// First set window to (0, 0), then jump to (leading, trailing) which
@@ -158,14 +162,14 @@ func main() {
 			// Prepend two warm-up points so sample 0 (PutVarint) and sample 1
 			// (initial stDiff=0) activate per-sample ST deltas before width=3's
 			// change=-4 and change=-3.
-			points = []point{p(9990, 9980, 0), p(10000, 9990, 1)}
+			points = []point{p(9980, 9990, 0), p(9990, 10000, 1)}
 			t = 10000
 			difference := int64(0)
 			for _, width := range []uint{3, 6, 9, 12, 18, 25, 56, 63} {
 				mid := int64(1) << (width - 1)
 				for _, change := range []int64{-mid, -mid + 1, -1, 0, 1, mid, mid + 1} {
 					difference += change
-					points = append(points, p(t+10, t-difference, uint64(len(points))))
+					points = append(points, p(t-difference, t+10, uint64(len(points))))
 					t += 10
 				}
 			}
@@ -179,7 +183,7 @@ func main() {
 						if i >= first {
 							st = int64((i-first)%5) + 1
 						}
-						points = append(points, p(int64(i), st, uint64(i%3)))
+						points = append(points, p(st, int64(i), uint64(i%3)))
 					}
 					add(fmt.Sprintf("first-start-change-%d-initial-%d", first, initial), points)
 				}
@@ -188,7 +192,7 @@ func main() {
 
 		points = nil
 		for i := 0; i < math.MaxUint16; i++ {
-			points = append(points, p(int64(i), 0, 0))
+			points = append(points, p(0, int64(i), 0))
 		}
 		add("capacity", points)
 	}
