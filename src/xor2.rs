@@ -971,7 +971,8 @@ mod tests {
     #[test]
     fn value_control_before_any_replace_header_reuses_full_64_bit_window() {
         let v0 = 0x3ff0_0000_0000_0000u64;
-        let xor_bits = 0x1234_5678_9abc_def0u64;
+        // Both end bits are set, so a narrower window changes the decoded value.
+        let xor_bits = 0x9234_5678_9abc_def1u64;
 
         // Sample 1 (`decode_leading_sample`) reuses the initial (0, 64) window via control `10`.
         let mut sample1 = crate::encode::BitBytes::default();

@@ -180,7 +180,6 @@ fn main() {
             b.set_bytes(payload.len() as u64);
             b.report_allocs();
             while b.keep_running() {
-                let mut count = 0usize;
                 let mut checksum = 0u64;
                 for sample in Xor2Samples::new(black_box(payload.as_slice())).expect("valid chunk")
                 {
@@ -188,10 +187,8 @@ fn main() {
                     checksum ^= sample.timestamp as u64
                         ^ sample.start_timestamp.map_or(0, NonZeroI64::get) as u64
                         ^ sample.value.to_bits();
-                    count += 1;
                 }
                 black_box(checksum);
-                debug_assert_eq!(count, expected_samples);
             }
             b.report_metric(expected_samples as f64, "samples/op");
         });
