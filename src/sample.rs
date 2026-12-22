@@ -6,13 +6,13 @@ use std::num::NonZeroI64;
 /// `Sample<SampleValue>` so later encodings can carry native histograms.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sample<T = f64> {
-    /// Observation timestamp in milliseconds.
-    pub timestamp: i64,
     /// Start timestamp, or `None` when absent or unknown.
     ///
     /// Prometheus encodes unknown start timestamps as zero. Codecs translate
     /// that sentinel to `None`; known negative start timestamps are preserved.
     pub start_timestamp: Option<NonZeroI64>,
+    /// Observation timestamp in milliseconds.
+    pub timestamp: i64,
     /// Decoded value, including exact scalar floating-point bits.
     pub value: T,
 }
@@ -21,8 +21,8 @@ impl<T> Sample<T> {
     /// Transform the value while retaining both timestamps.
     pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Sample<U> {
         Sample {
-            timestamp: self.timestamp,
             start_timestamp: self.start_timestamp,
+            timestamp: self.timestamp,
             value: f(self.value),
         }
     }

@@ -648,7 +648,8 @@ mod tests {
     #[test]
     fn value_control_10_before_any_11_header_reuses_full_64_bit_window() {
         let v0 = 0x3ff0_0000_0000_0000u64;
-        let xor_bits = 0x1234_5678_9abc_def0u64;
+        // Both end bits are set, so a narrower window changes the decoded value.
+        let xor_bits = 0x9234_5678_9abc_def1u64;
 
         // Sample 2 uses control `10` before any `11` header (sample 1 is unchanged).
         let mut three = crate::encode::BitBytes::default();

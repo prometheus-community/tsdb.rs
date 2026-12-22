@@ -49,7 +49,7 @@ fn encoded_bytes_match_go_for_replay_and_encoding_boundaries() -> Result<()> {
         .into_iter()
         .filter(|case| case.encoding == 1)
         .collect();
-    assert_eq!(cases.len(), 15);
+    assert_eq!(cases.len(), 16);
     for case in cases {
         let encoding = FloatChunkEncoding::Xor;
         let points: Vec<_> = case

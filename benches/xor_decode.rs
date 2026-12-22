@@ -36,14 +36,10 @@ fn fixture_mixed_300() -> Vec<u8> {
         .iter()
         .find(|case| case["encoding"] == "xor" && case["name"] == "deterministic_mixed_300")
         .expect("deterministic_mixed_300 xor case");
-    case["hex"]
-        .as_str()
-        .expect("hex string")
-        .as_bytes()
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+    let hex = case["hex"].as_str().expect("hex string");
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
         .collect()
 }
 
@@ -93,15 +89,12 @@ fn main() {
             b.set_bytes(payload.len() as u64);
             b.report_allocs();
             while b.keep_running() {
-                let mut count = 0usize;
                 let mut checksum = 0u64;
                 for sample in XorSamples::new(black_box(payload.as_slice())).expect("valid chunk") {
                     let sample = sample.expect("valid sample");
                     checksum ^= sample.timestamp as u64 ^ sample.value.to_bits();
-                    count += 1;
                 }
                 black_box(checksum);
-                debug_assert_eq!(count, expected_samples);
             }
             b.report_metric(expected_samples as f64, "samples/op");
         });
