@@ -47,6 +47,15 @@ pub enum ErrorKind {
     UnexpectedEof,
     /// A record violates the format's invariants.
     InvalidData(&'static str),
+    /// A record's stored CRC32C differs from the computed checksum.
+    ChecksumMismatch,
+    /// This reader does not support the file format version.
+    UnsupportedVersion {
+        /// Name of the file format.
+        format: &'static str,
+        /// Version found in the file.
+        version: i64,
+    },
     /// This reader does not support the chunk encoding tag.
     UnsupportedEncoding(u8),
     /// A chunk reached its maximum sample capacity (65,535 samples).
@@ -70,6 +79,10 @@ impl fmt::Display for ErrorKind {
             Self::AllocationFailed => f.write_str("TSDB allocation failed"),
             Self::UnexpectedEof => f.write_str("truncated TSDB record"),
             Self::InvalidData(reason) => write!(f, "invalid TSDB data: {reason}"),
+            Self::ChecksumMismatch => f.write_str("TSDB CRC32C mismatch"),
+            Self::UnsupportedVersion { format, version } => {
+                write!(f, "unsupported {format} version {version}")
+            }
             Self::UnsupportedEncoding(tag) => write!(f, "unsupported chunk encoding {tag}"),
             Self::ChunkCapacityExceeded => f.write_str("chunk capacity exceeded"),
             Self::OutOfOrderTimestamp => f.write_str("chunk timestamps must be nondecreasing"),
