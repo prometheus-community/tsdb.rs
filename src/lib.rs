@@ -6,6 +6,8 @@
 //! [`XorSamples`] decodes XOR without dispatch. Other chunk encodings, blocks,
 //! the WAL and the head are added separately.
 //!
+//! [`ChunkSegment`] reads encoded chunks by byte offset from a block segment.
+//!
 //! ```
 //! use prometheus_tsdb::{EncodedChunk, FloatChunkEncoding, Sample};
 //!
@@ -25,6 +27,7 @@
 
 mod bits;
 mod chunk;
+mod chunk_segment;
 mod encode;
 mod error;
 mod sample;
@@ -32,6 +35,7 @@ mod scalar_chunk;
 mod xor;
 
 pub use chunk::{ChunkEncoding, ChunkSamples, EncodedChunk};
+pub use chunk_segment::ChunkSegment;
 pub use error::{Error, ErrorKind, Result};
 pub use sample::{STALE_NAN, Sample, SampleValue, is_stale_nan};
 pub use scalar_chunk::FloatChunkEncoding;

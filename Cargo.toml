@@ -21,6 +21,8 @@ exclude = [
 ]
 
 [dependencies]
+# Hardware-accelerated Castagnoli checksums with a portable fallback.
+crc32c = "0.6.9"
 
 # Tests read Go-generated JSON fixtures, some zstd-compressed.
 [dev-dependencies]
@@ -38,4 +40,8 @@ all = "warn"
 
 [[bench]]
 name = "xor_decode"
+harness = false
+
+[[bench]]
+name = "chunk_segment"
 harness = false
