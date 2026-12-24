@@ -1,3 +1,4 @@
 /target
+/testdata/histogram-decoding.json
 /testdata/scalar-encoding.json
 /testdata/scalar-replay/sizes.json
