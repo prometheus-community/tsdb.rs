@@ -89,164 +89,227 @@ impl ScalarChunk {
         value: f64,
     ) {
         match self.encoding {
-            FloatChunkEncoding::Xor => {
-                self.append_encoded::<false>(timestamp, start_timestamp, value);
-            }
-            FloatChunkEncoding::Xor2 => {
-                self.append_encoded::<true>(timestamp, start_timestamp, value);
-            }
+            FloatChunkEncoding::Xor => self.append_xor(timestamp, value.to_bits()),
+            FloatChunkEncoding::Xor2 => self.append_xor2(
+                timestamp,
+                start_timestamp.map_or(0, std::num::NonZeroI64::get),
+                value.to_bits(),
+            ),
         }
     }
 
+    /// Go's `xorAppender.Append`. Start timestamps are not stored.
     #[inline]
-    fn append_encoded<const XOR2: bool>(
-        &mut self,
-        timestamp: i64,
-        start_timestamp: Option<std::num::NonZeroI64>,
-        value: f64,
-    ) {
-        let start = start_timestamp.map_or(0, std::num::NonZeroI64::get);
-        let bits = value.to_bits();
+    fn append_xor(&mut self, timestamp: i64, bits: u64) {
         let delta = timestamp.wrapping_sub(self.timestamp) as u64;
-        if self.count == 0 {
-            self.sink.varint(timestamp);
-            self.sink.write(bits, 64);
-            if XOR2 && start != 0 {
-                self.sink.varint(timestamp.wrapping_sub(start));
-                self.st_header = 128;
+        match self.count {
+            0 => {
+                self.sink.varint(timestamp);
+                self.sink.write(bits, 64);
             }
-        } else {
-            if self.count == 1 {
+            1 => {
                 self.sink.uvarint(delta);
-                self.value_bits::<XOR2>(bits, false);
-            } else {
-                let dod = delta.wrapping_sub(self.delta) as i64;
-                if XOR2 {
-                    if dod == 0 {
-                        if bits == STALE_NAN {
-                            self.sink.write(0b11111, 5);
-                        } else if bits == self.value {
-                            self.sink.write(0, 1);
-                        } else {
-                            // `value_bits::<true>(..., true)` folds the `0b10` prefix into the value write.
-                            self.value_bits::<true>(bits, true);
-                        }
-                    } else {
-                        if (-4096..=4095).contains(&dod) {
-                            self.sink.write((0b110 << 13) | ((dod as u64) & 0x1fff), 16);
-                        } else if (-524288..=524287).contains(&dod) {
-                            self.sink
-                                .write((0b1110 << 20) | ((dod as u64) & 0xf_ffff), 24);
-                        } else {
-                            self.sink.write(0b11110, 5);
-                            self.sink.write(dod as u64, 64);
-                        }
-                        self.value_bits::<true>(bits, false);
-                    }
-                } else {
-                    if dod == 0 {
-                        self.sink.write(0, 1);
-                    } else if in_bits(dod, 14) {
-                        self.sink.write((0b10 << 14) | ((dod as u64) & 0x3fff), 16);
-                    } else if in_bits(dod, 17) {
-                        self.sink
-                            .write((0b110 << 17) | ((dod as u64) & 0x1_ffff), 20);
-                    } else if in_bits(dod, 20) {
-                        self.sink
-                            .write((0b1110 << 20) | ((dod as u64) & 0xf_ffff), 24);
-                    } else {
-                        self.sink.write(0b1111, 4);
-                        self.sink.write(dod as u64, 64);
-                    }
-                    self.value_bits::<false>(bits, false);
-                }
+                self.xor_value(bits);
             }
-            if XOR2 {
-                let difference = self.timestamp.wrapping_sub(start);
-                if self.st_header & 127 != 0 {
+            _ => {
+                let dod = delta.wrapping_sub(self.delta) as i64;
+                if dod == 0 {
+                    self.sink.write(0, 1);
+                } else if in_bits(dod, 14) {
+                    self.sink.write((0b10 << 14) | ((dod as u64) & 0x3fff), 16);
+                } else if in_bits(dod, 17) {
                     self.sink
-                        .varbit(difference.wrapping_sub(self.st_difference));
-                    self.st_difference = difference;
-                } else if start != self.start_timestamp || self.count == 127 {
-                    self.sink.varbit(difference);
-                    self.st_difference = difference;
-                    self.st_header |= self.count as u8;
+                        .write((0b110 << 17) | ((dod as u64) & 0x1_ffff), 20);
+                } else if in_bits(dod, 20) {
+                    self.sink
+                        .write((0b1110 << 20) | ((dod as u64) & 0xf_ffff), 24);
+                } else {
+                    self.sink.write(0b1111, 4);
+                    self.sink.write(dod as u64, 64);
                 }
+                self.xor_value(bits);
             }
         }
-        if !XOR2 || bits != STALE_NAN {
+        self.value = bits;
+        self.finish_sample(timestamp, delta);
+    }
+
+    /// Go's `xor2Appender.Append`. A `start` of 0 means unknown.
+    #[inline]
+    fn append_xor2(&mut self, timestamp: i64, start: i64, bits: u64) {
+        let delta = timestamp.wrapping_sub(self.timestamp) as u64;
+        match self.count {
+            0 => {
+                self.sink.varint(timestamp);
+                self.sink.write(bits, 64);
+                if start != 0 {
+                    self.sink.varint(timestamp.wrapping_sub(start));
+                    self.st_header = 128;
+                }
+            }
+            1 => {
+                self.sink.uvarint(delta);
+                self.xor2_value(bits);
+                self.xor2_start_timestamp(start);
+            }
+            _ => {
+                self.xor2_joint(delta.wrapping_sub(self.delta) as i64, bits);
+                self.xor2_start_timestamp(start);
+            }
+        }
+        // Stale markers do not replace the value later samples are XORed with.
+        if bits != STALE_NAN {
             self.value = bits;
         }
+        self.start_timestamp = start;
+        self.finish_sample(timestamp, delta);
+        self.sink.header(2, self.st_header);
+    }
+
+    /// Record an appended sample and update the sample count header.
+    #[inline]
+    fn finish_sample(&mut self, timestamp: i64, delta: u64) {
         self.delta = if self.count == 0 { 0 } else { delta };
         self.timestamp = timestamp;
-        self.start_timestamp = start;
         self.count += 1;
         self.sink.header(0, (self.count >> 8) as u8);
         self.sink.header(1, self.count as u8);
-        if XOR2 {
-            self.sink.header(2, self.st_header);
-        }
     }
 
+    /// Go's `xorWrite`.
     #[inline]
-    fn value_bits<const XOR2: bool>(&mut self, value: u64, joint: bool) {
-        if XOR2 && value == STALE_NAN {
-            self.sink.write(0b111, 3);
-            return;
-        }
-        let delta = self.value ^ value;
+    fn xor_value(&mut self, bits: u64) {
+        let delta = self.value ^ bits;
         if delta == 0 {
             self.sink.write(0, 1);
             return;
         }
-        let mut leading = delta.leading_zeros().min(31);
-        let mut trailing = delta.trailing_zeros();
-        let overhead = if joint { 11 } else { 12 };
-        let reuse = self.leading != 255
-            && leading >= self.leading
-            && trailing >= self.trailing
-            && (!XOR2 || leading + trailing <= self.leading + self.trailing + overhead);
-        if reuse {
-            let sig_bits = 64 - self.leading - self.trailing;
-            let payload = delta >> self.trailing;
-            let (prefix, prefix_width): (u64, u32) = if joint { (0b100, 3) } else { (0b10, 2) };
-            if prefix_width + sig_bits <= 64 {
-                self.sink
-                    .write((prefix << sig_bits) | payload, prefix_width + sig_bits);
+        let leading = delta.leading_zeros().min(31);
+        let trailing = delta.trailing_zeros();
+        if self.leading != 255 && leading >= self.leading && trailing >= self.trailing {
+            self.write_in_window(0b10, 2, delta);
+        } else {
+            self.write_new_window(0b11, 2, leading, trailing, delta);
+        }
+    }
+
+    /// Go's `encodeJoint`: the delta of delta and the value share a control
+    /// prefix.
+    #[inline]
+    fn xor2_joint(&mut self, dod: i64, bits: u64) {
+        if dod == 0 {
+            if bits == STALE_NAN {
+                self.sink.write(0b11111, 5);
+            } else if bits == self.value {
+                self.sink.write(0, 1);
             } else {
-                self.sink.write(prefix, prefix_width);
-                self.sink.write(payload, sig_bits);
+                // The `10` control is written together with the window control.
+                self.xor2_window(self.value ^ bits, (0b100, 3), (0b101, 3), 11);
             }
             return;
         }
-        if XOR2 && self.leading != 255 && (leading < self.leading || trailing < self.trailing) {
-            let union_leading = leading.min(self.leading);
-            let union_trailing = trailing.min(self.trailing);
-            if leading + trailing - union_leading - union_trailing <= overhead / 2 {
-                leading = union_leading;
-                trailing = union_trailing;
+        if (-4096..=4095).contains(&dod) {
+            self.sink.write((0b110 << 13) | ((dod as u64) & 0x1fff), 16);
+        } else if (-524288..=524287).contains(&dod) {
+            self.sink
+                .write((0b1110 << 20) | ((dod as u64) & 0xf_ffff), 24);
+        } else {
+            self.sink.write(0b11110, 5);
+            self.sink.write(dod as u64, 64);
+        }
+        self.xor2_value(bits);
+    }
+
+    /// Go's `writeVDelta` for XOR2.
+    #[inline]
+    fn xor2_value(&mut self, bits: u64) {
+        if bits == STALE_NAN {
+            self.sink.write(0b111, 3);
+        } else if bits == self.value {
+            self.sink.write(0, 1);
+        } else {
+            self.xor2_window(self.value ^ bits, (0b10, 2), (0b110, 3), 12);
+        }
+    }
+
+    /// Write a non-zero value delta, in the current window or in a new one.
+    ///
+    /// `reuse` and `replace` are the control bits and their width. `overhead`
+    /// is what a new window costs on top of reusing the current one. Go has
+    /// two copies of this: `writeVDelta` and `writeVDeltaKnownNonZero`.
+    #[inline]
+    fn xor2_window(&mut self, delta: u64, reuse: (u64, u32), replace: (u64, u32), overhead: u32) {
+        let mut leading = delta.leading_zeros().min(31);
+        let mut trailing = delta.trailing_zeros();
+        if self.leading != 255 {
+            if leading >= self.leading && trailing >= self.trailing {
+                if leading + trailing <= self.leading + self.trailing + overhead {
+                    self.write_in_window(reuse.0, reuse.1, delta);
+                    return;
+                }
+            } else {
+                // When widening, keep the old boundaries if that adds at most
+                // half of the overhead in payload bits.
+                let union_leading = leading.min(self.leading);
+                let union_trailing = trailing.min(self.trailing);
+                if leading + trailing - union_leading - union_trailing <= overhead / 2 {
+                    leading = union_leading;
+                    trailing = union_trailing;
+                }
             }
         }
+        self.write_new_window(replace.0, replace.1, leading, trailing, delta);
+    }
+
+    /// Write the start timestamp of any sample but the first, if needed.
+    #[inline]
+    fn xor2_start_timestamp(&mut self, start: i64) {
+        let difference = self.timestamp.wrapping_sub(start);
+        if self.st_header & 127 != 0 {
+            self.sink
+                .varbit(difference.wrapping_sub(self.st_difference));
+            self.st_difference = difference;
+        } else if start != self.start_timestamp || self.count == 127 {
+            self.sink.varbit(difference);
+            self.st_difference = difference;
+            self.st_header |= self.count as u8;
+        }
+    }
+
+    /// Write `prefix`, then the bits of `delta` inside the current window.
+    #[inline]
+    fn write_in_window(&mut self, prefix: u64, prefix_width: u32, delta: u64) {
+        let sig_bits = 64 - self.leading - self.trailing;
+        self.write_pair(prefix, prefix_width, delta >> self.trailing, sig_bits);
+    }
+
+    /// Write `prefix`, a new window, then the bits of `delta` inside it.
+    #[inline]
+    fn write_new_window(
+        &mut self,
+        prefix: u64,
+        prefix_width: u32,
+        leading: u32,
+        trailing: u32,
+        delta: u64,
+    ) {
         self.leading = leading;
         self.trailing = trailing;
-        let (prefix, width): (u64, u32) = if joint {
-            (0b101, 3)
-        } else if XOR2 {
-            (0b110, 3)
-        } else {
-            (0b11, 2)
-        };
         let sig_bits = 64 - leading - trailing;
         // Go stores 64 significant bits as 0.
         let header = (prefix << 11) | (u64::from(leading) << 6) | u64::from(sig_bits & 63);
-        let header_width = width + 11;
-        let payload = delta >> trailing;
-        if header_width + sig_bits <= 64 {
+        self.write_pair(header, prefix_width + 11, delta >> trailing, sig_bits);
+    }
+
+    /// Write two fields, with a single write when they fit in 64 bits.
+    #[inline]
+    fn write_pair(&mut self, first: u64, first_width: u32, second: u64, second_width: u32) {
+        if first_width + second_width <= 64 {
             self.sink
-                .write((header << sig_bits) | payload, header_width + sig_bits);
+                .write((first << second_width) | second, first_width + second_width);
         } else {
-            self.sink.write(header, header_width);
-            self.sink.write(payload, sig_bits);
+            self.sink.write(first, first_width);
+            self.sink.write(second, second_width);
         }
     }
 
@@ -318,7 +381,7 @@ mod tests {
 
     #[test]
     fn xor2_dod_zero_union_widening_boundary() {
-        // With dod == 0 (`joint == true`), union widening allows up to 5 extra
+        // With dod == 0, union widening allows up to 5 extra
         // payload bits (`overhead / 2 = 11 / 2 = 5`), matching Go's
         // `writeVDeltaKnownNonZero`. Cost 5 keeps the union; cost 6 replaces.
         for (extra, expected_trailing) in [(5u32, 20u32), (6, 26)] {

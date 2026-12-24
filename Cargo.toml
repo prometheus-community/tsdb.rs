@@ -39,3 +39,7 @@ all = "warn"
 [[bench]]
 name = "xor_decode"
 harness = false
+
+[[bench]]
+name = "xor_encode"
+harness = false
