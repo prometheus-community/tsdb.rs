@@ -1,9 +1,10 @@
+use crate::Histogram;
 use std::num::NonZeroI64;
 
 /// One sample and its optional start timestamp, in Unix milliseconds.
 ///
 /// The default value type is a scalar float. Chunk iteration uses
-/// `Sample<SampleValue>` so later encodings can carry native histograms.
+/// `Sample<SampleValue>` so one series can hold floats and native histograms.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sample<T = f64> {
     /// Start timestamp, or `None` when absent or unknown.
@@ -29,13 +30,15 @@ impl<T> Sample<T> {
 }
 
 /// The value of a sample decoded from any chunk encoding.
-///
-/// Native histogram variants are added with their encodings.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum SampleValue {
     /// Scalar value, including NaNs and the Prometheus stale marker.
     Float(f64),
+    /// Native histogram with integer counts.
+    ///
+    /// Boxed, so that float samples stay small.
+    Histogram(Box<Histogram>),
 }
 
 impl SampleValue {
@@ -43,13 +46,23 @@ impl SampleValue {
     pub fn as_float(&self) -> Option<f64> {
         match self {
             Self::Float(value) => Some(*value),
+            Self::Histogram(_) => None,
         }
     }
 
-    /// Test for the Prometheus stale NaN.
+    /// Return the integer native histogram, if this sample is one.
+    pub fn as_histogram(&self) -> Option<&Histogram> {
+        match self {
+            Self::Float(_) => None,
+            Self::Histogram(histogram) => Some(histogram),
+        }
+    }
+
+    /// Test for the Prometheus stale NaN. Stale histograms have it as their sum.
     pub fn is_stale(&self) -> bool {
         match self {
             Self::Float(value) => is_stale_nan(*value),
+            Self::Histogram(histogram) => is_stale_nan(histogram.sum),
         }
     }
 }
@@ -72,6 +85,13 @@ mod tests {
         let stale = f64::from_bits(STALE_NAN);
         assert!(is_stale_nan(stale));
         assert!(SampleValue::Float(stale).is_stale());
+        let histogram = |sum| {
+            SampleValue::Histogram(Box::new(Histogram {
+                sum,
+                ..Default::default()
+            }))
+        };
+        assert!(histogram(stale).is_stale());
 
         let non_stale = [
             f64::NAN,
@@ -89,7 +109,9 @@ mod tests {
         ];
         for value in non_stale {
             assert!(
-                !is_stale_nan(value) && !SampleValue::Float(value).is_stale(),
+                !is_stale_nan(value)
+                    && !SampleValue::Float(value).is_stale()
+                    && !histogram(value).is_stale(),
                 "bits={:#018x} should not be stale",
                 value.to_bits()
             );
