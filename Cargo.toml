@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.95"
 license = "Apache-2.0"
 repository = "https://github.com/prometheus-community/tsdb.rs"
-description = "Prometheus TSDB data in Rust: XOR chunk encoding and decoding"
+description = "Prometheus TSDB data in Rust: XOR and XOR2 chunk encoding and decoding"
 readme = "README.md"
 keywords = ["prometheus", "tsdb", "metrics", "timeseries"]
 categories = ["database-implementations", "encoding"]
@@ -38,4 +38,8 @@ all = "warn"
 
 [[bench]]
 name = "xor_decode"
+harness = false
+
+[[bench]]
+name = "xor_encode"
 harness = false
