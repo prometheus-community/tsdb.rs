@@ -39,9 +39,9 @@ unsafe_code = "forbid"
 all = "warn"
 
 [[bench]]
-name = "xor_decode"
+name = "chunk_segment"
 harness = false
 
 [[bench]]
-name = "chunk_segment"
+name = "xor_decode"
 harness = false
