@@ -179,6 +179,8 @@ func main() {
 	if *sizesOnly {
 		return
 	}
+	// NewSize appends to an existing WAL, so start from an empty input.
+	must(os.RemoveAll(filepath.Join(out, "input")))
 	wal, err := wlog.NewSize(logger, nil, filepath.Join(out, "input/wal"), 32768, compression.None)
 	must(err)
 	enc := record.Encoder{EnableSTStorage: true}

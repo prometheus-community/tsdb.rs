@@ -12,12 +12,13 @@ checkout, and re-pack afterwards:
 ./testdata/zst.sh pack
 ```
 
-The 48 cases (16 XOR, 32 XOR2) contain 182,542 input samples and 5,042 exact
+The 48 cases (16 XOR, 32 XOR2) contain 182,586 input samples and 5,086 exact
 payload snapshots. They reuse the independent scalar replay inputs and add
-timestamp bucket boundaries (including unchanged values on `dod != 0`), full
-unsigned timestamp deltas, minimum/maximum timestamps, narrow-to-wide
-value-window sweeps covering all 64 `sigbits` widths, XOR2 window union and
-reuse/replacement boundaries (`union_extra` 4..7 and reuse extra 10..13 on both
+timestamp bucket boundaries (including unchanged values, and a return to the
+value before a stale marker, on `dod != 0`), full unsigned timestamp deltas,
+minimum/maximum timestamps, narrow-to-wide value-window sweeps covering all 64
+`sigbits` widths, XOR2 window union and reuse/replacement boundaries
+(`union_extra` 4..7 and reuse extra 10..13 on both
 `dod == 0` and `dod != 0`), start-difference varbit buckets from the 3-bit lower
 bound upward, delayed first ST changes around index 127, empty chunks and the
 maximum 65,535-sample count. Values include ordinary floats, signed zero,
