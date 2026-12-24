@@ -64,8 +64,9 @@ impl BitBytes {
         self.uvarint(((value as u64) << 1) ^ ((value >> 63) as u64));
     }
 
-    /// Append a Go `putVarbitInt` value: a one-terminated prefix, then the
-    /// value in the smallest of the 0, 3, 6, 9, 12, 18, 25, 56 or 64 bit buckets.
+    /// Append a Go `putVarbitInt` value: a prefix of one bits ended by a zero
+    /// bit (or eight one bits for 64-bit values), then the value in the smallest
+    /// of the 0, 3, 6, 9, 12, 18, 25, 56 or 64 bit buckets.
     #[inline]
     pub(crate) fn varbit(&mut self, value: i64) {
         if value == 0 {

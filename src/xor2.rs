@@ -114,8 +114,8 @@ impl<'a> Xor2Samples<'a> {
     fn decode(&mut self) -> Result<Sample<f64>> {
         let (value, start_timestamp) = self.decode_state()?;
         Ok(Sample {
-            timestamp: self.timestamp,
             start_timestamp,
+            timestamp: self.timestamp,
             value: f64::from_bits(value),
         })
     }
@@ -488,22 +488,27 @@ mod tests {
                 continue;
             }
             let mut truncated = Xor2Samples::new(&data[..end]).unwrap();
+            let mut yielded = Vec::new();
             loop {
-                match truncated
-                    .next()
-                    .as_ref()
-                    .map(|r| r.as_ref().map_err(|e| e.kind()))
-                {
-                    Some(Ok(_)) => {}
-                    Some(Err(ErrorKind::UnexpectedEof)) => break,
+                match truncated.next() {
+                    Some(Ok(sample)) => yielded.push((
+                        sample.timestamp,
+                        sample.start_timestamp.map_or(0, NonZeroI64::get),
+                        sample.value.to_bits(),
+                    )),
+                    Some(Err(err)) if matches!(err.kind(), ErrorKind::UnexpectedEof) => break,
                     other => panic!("unexpected truncation result at length {end}: {other:?}"),
                 }
             }
+            assert!(yielded.len() < expected.len(), "length {end}");
+            assert_eq!(yielded, expected[..yielded.len()], "length {end}");
+            assert_eq!(truncated.size_hint(), (0, Some(0)), "length {end}");
             assert!(truncated.next().is_none());
             assert!(truncated.next().is_none());
         }
     }
 
+    // Stale NaN, signed zero, infinities, a NaN payload and subnormals.
     #[test]
     fn special_values() {
         let data = [
@@ -635,37 +640,93 @@ mod tests {
         assert!(samples.next().is_none());
     }
 
+    /// Checks that `data` yields samples at `timestamps`, then the
+    /// `InvalidData` error `message`, then nothing. The unpadded run decodes a
+    /// short last sample with `decode_bitwise`, the padded one with
+    /// `decode_window`.
+    fn assert_invalid_after(data: &[u8], timestamps: &[i64], message: &str) {
+        for padding in [0, 16] {
+            let mut data = data.to_vec();
+            data.resize(data.len() + padding, 0);
+            let mut samples = Xor2Samples::new(&data).unwrap();
+            for &timestamp in timestamps {
+                assert_eq!(samples.next().unwrap().unwrap().timestamp, timestamp);
+            }
+            if timestamps.len() >= 2 {
+                assert_eq!(samples.bits.window().is_some(), padding > 0);
+            }
+            match samples.next() {
+                Some(Err(err)) => assert!(
+                    matches!(err.kind(), ErrorKind::InvalidData(got) if *got == message),
+                    "padding {padding}: {err:?}"
+                ),
+                other => panic!("padding {padding}: {other:?}"),
+            }
+            assert_eq!(samples.size_hint(), (0, Some(0)));
+            assert!(samples.next().is_none());
+            assert!(samples.next().is_none());
+        }
+    }
+
+    /// Two zero-valued samples at `timestamp` and `timestamp + delta`, in a
+    /// chunk whose header claims a third one.
+    fn two_samples_of_three(timestamp: i64, delta: u64) -> crate::encode::BitBytes {
+        let mut out = crate::encode::BitBytes::default();
+        out.write(3, 16);
+        out.write(0, 8);
+        out.varint(timestamp);
+        out.write(0, 64);
+        out.uvarint(delta);
+        out.write(0, 1);
+        out
+    }
+
     #[test]
     fn rejects_timestamp_overflow() {
-        let data = [
+        const MESSAGE: &str = "XOR2 timestamp overflow";
+        // The second sample overflows, in `decode_leading_sample`.
+        let second = [
             0, 2, 0, 254, 255, 255, 255, 255, 255, 255, 255, 255, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0,
         ];
-        let mut samples = Xor2Samples::new(&data).unwrap();
-        assert_eq!(samples.next().unwrap().unwrap().timestamp, i64::MAX);
-        assert!(matches!(
-            samples
-                .next()
-                .as_ref()
-                .map(|r| r.as_ref().map_err(|e| e.kind())),
-            Some(Err(ErrorKind::InvalidData(_)))
-        ));
-        assert!(samples.next().is_none());
+        assert_invalid_after(&second, &[i64::MAX], MESSAGE);
+
+        // The third sample keeps the delta of one and overflows i64::MAX.
+        let mut positive = two_samples_of_three(i64::MAX - 1, 1);
+        positive.write(0, 1);
+        assert_invalid_after(&positive.bytes, &[i64::MAX - 1, i64::MAX], MESSAGE);
+
+        // Go-style decreasing timestamp: a delta of 5, then dod = -10 wraps the
+        // unsigned delta to u64::MAX - 4.
+        let mut negative = two_samples_of_three(100, 5);
+        negative.write((0b110 << 13) | ((-10i64 as u64) & 0x1fff), 16);
+        negative.write(0, 1);
+        assert_invalid_after(&negative.bytes, &[100, 105], MESSAGE);
     }
 
     #[test]
     fn rejects_invalid_value_window() {
+        const MESSAGE: &str = "invalid XOR2 value window";
         // Two samples: zero at t=0, then delta=1 and window leading=31, width=64.
-        let data = [0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0xdf, 0];
-        let mut samples = Xor2Samples::new(&data).unwrap();
-        assert!(samples.next().unwrap().is_ok());
-        assert!(matches!(
-            samples
-                .next()
-                .as_ref()
-                .map(|r| r.as_ref().map_err(|e| e.kind())),
-            Some(Err(ErrorKind::InvalidData(_)))
-        ));
-        assert!(samples.next().is_none());
+        let second = [0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0xdf, 0];
+        assert_invalid_after(&second, &[0], MESSAGE);
+
+        // A raw width of 0 means 64; 31 + 34 is the smallest invalid sum there.
+        for width in [0, 34] {
+            // Control 1: dod == 0, value changed, replaced window.
+            let mut dod_zero = two_samples_of_three(0, 1);
+            dod_zero.write(0b101, 3);
+            dod_zero.write(31, 5);
+            dod_zero.write(width, 6);
+            assert_invalid_after(&dod_zero.bytes, &[0, 1], MESSAGE);
+
+            // Control 2: 13-bit dod of 1, then a replaced window.
+            let mut dod_nonzero = two_samples_of_three(0, 1);
+            dod_nonzero.write((0b110 << 13) | 1, 16);
+            dod_nonzero.write(0b110, 3);
+            dod_nonzero.write(31, 5);
+            dod_nonzero.write(width, 6);
+            assert_invalid_after(&dod_nonzero.bytes, &[0, 1], MESSAGE);
+        }
     }
 
     #[test]

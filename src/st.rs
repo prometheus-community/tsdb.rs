@@ -57,13 +57,16 @@ mod tests {
     }
 
     #[test]
-    fn unchanged_unknown_and_known_timestamps_consume_only_initial_data() {
+    fn unchanged_unknown_timestamp_consumes_no_data() {
         let mut unknown = StartTimestamp::new(0);
         let mut empty = Bits::new(&[]);
         for index in [0, 1, 127, u16::MAX] {
             assert_eq!(unknown.read(&mut empty, index, 100, 90).unwrap(), None);
         }
+    }
 
+    #[test]
+    fn unchanged_known_timestamp_consumes_only_initial_data() {
         let mut known = StartTimestamp::new(0x80);
         let mut bits = Bits::new(&[0x28]);
         assert_eq!(known.read(&mut bits, 0, 100, 0).unwrap(), nz(80));

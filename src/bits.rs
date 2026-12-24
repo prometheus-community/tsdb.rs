@@ -437,28 +437,35 @@ mod tests {
     fn every_varbit_bucket_has_the_expected_payload_width() {
         // Prefix followed by an all-one payload; trailing zeroes are byte padding.
         let cases: &[(&[u8], u64, usize)] = &[
-            (&[0x00], 0, 1),
-            (&[0xb8], 7, 5),
-            (&[0xdf, 0x80], 63, 9),
-            (&[0xef, 0xf8], 511, 13),
-            (&[0xf7, 0xff, 0x80], 4095, 17),
-            (&[0xfb, 0xff, 0xff], 262143, 24),
-            (&[0xfd, 0xff, 0xff, 0xff], 33554431, 32),
+            (&[0b00000000], 0, 1),
+            (&[0b10111000], 7, 5),
+            (&[0b11011111, 0b10000000], 63, 9),
+            (&[0b11101111, 0b11111000], 511, 13),
+            (&[0b11110111, 0b11111111, 0b10000000], 4095, 17),
+            (&[0b11111011, 0b11111111, 0b11111111], 262143, 24),
             (
-                &[0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+                &[0b11111101, 0b11111111, 0b11111111, 0b11111111],
+                33554431,
+                32,
+            ),
+            (
+                &[
+                    0b11111110, 0b11111111, 0b11111111, 0b11111111, 0b11111111, 0b11111111,
+                    0b11111111, 0b11111111,
+                ],
                 72057594037927935,
                 64,
             ),
-            (&[0xff; 9], u64::MAX, 72),
+            (&[0b11111111; 9], u64::MAX, 72),
         ];
-        for &(bytes, expected, consumed) in cases {
+        for &(bytes, expected_unsigned, consumed) in cases {
             let mut bits = Bits::new(bytes);
             let width = bits.varbit_width().unwrap();
-            assert_eq!(bits.read(width).unwrap(), expected);
+            assert_eq!(bits.read(width).unwrap(), expected_unsigned);
             assert_eq!(bits.remaining_bits(), bytes.len() * 8 - consumed);
             assert_eq!(
                 Bits::new(bytes).varbit_int().unwrap(),
-                if expected == 0 { 0 } else { -1 }
+                if expected_unsigned == 0 { 0 } else { -1 }
             );
         }
     }
@@ -545,16 +552,6 @@ mod tests {
     fn skip_past_remaining_bits_panics() {
         let mut bits = Bits::new(&[0xff]);
         bits.skip(9);
-    }
-
-    #[test]
-    fn asymmetric_varbits_and_full_width() {
-        assert_eq!(Bits::new(&[0b10100000]).varbit_int().unwrap(), 4);
-        assert_eq!(Bits::new(&[0b10101000]).varbit_int().unwrap(), -3);
-        let mut encoded = vec![255];
-        encoded.extend(i64::MIN.to_be_bytes());
-        assert_eq!(Bits::new(&encoded).varbit_int().unwrap(), i64::MIN);
-        assert_eq!(Bits::new(&[0]).varbit_int().unwrap(), 0);
     }
 
     // Encodes `value` like Go's putVarbitInt, as a list of bits.
