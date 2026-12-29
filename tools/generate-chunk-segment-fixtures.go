@@ -1,5 +1,7 @@
 // generate-chunk-segment-fixtures writes a block segment and reads its records
 // back through Go's immutable chunk reader. See testdata/README.md.
+// Run from Prometheus commit bd517f6636ce1b6263dada9dfecb3fe92c84d96f:
+// go run /path/to/tsdb.rs/tools/generate-chunk-segment-fixtures.go /path/to/tsdb.rs/testdata/chunk-segment
 package main
 
 import (
@@ -7,7 +9,9 @@ import (
 	"encoding/json"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/prometheus/prometheus/tsdb/chunkenc"
 	"github.com/prometheus/prometheus/tsdb/chunks"
@@ -29,6 +33,10 @@ type record struct {
 func main() {
 	if len(os.Args) != 2 {
 		panic("usage: go run generate-chunk-segment-fixtures.go OUTPUT_DIRECTORY")
+	}
+	rev, err := exec.Command("git", "rev-parse", "HEAD").Output()
+	if err != nil || strings.TrimSpace(string(rev)) != "bd517f6636ce1b6263dada9dfecb3fe92c84d96f" {
+		panic("unexpected Prometheus checkout")
 	}
 	out := os.Args[1]
 	dir, err := os.MkdirTemp("", "chunk-segment-*")

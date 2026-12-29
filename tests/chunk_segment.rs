@@ -135,7 +135,10 @@ fn length_is_bounded_to_five_bytes_without_wrapping() -> Result<()> {
 
     // The high bits in byte five must not wrap the length back to two.
     bytes[12] = 0x10;
-    assert!(ChunkSegment::new(&bytes)?.chunk(8).is_err());
+    assert!(matches!(
+        ChunkSegment::new(&bytes)?.chunk(8).unwrap_err().kind(),
+        ErrorKind::UnexpectedEof
+    ));
     bytes[12] = 0x80;
     bytes.insert(13, 0);
     assert!(matches!(
@@ -152,14 +155,18 @@ fn checksum_covers_encoding_and_payload_before_dispatch() -> Result<()> {
     let records = records();
     let offset = records[1].offset;
     let next = records[2].offset;
+    let crc_start = next as usize - 4;
     let mut bytes = SEGMENT.to_vec();
     for i in (offset as usize + 1)..next as usize {
         bytes[i] ^= 1;
+        let want_expected = u32::from_be_bytes(bytes[crc_start..next as usize].try_into().unwrap());
+        let want_actual = crc32c::crc32c(&bytes[offset as usize + 1..crc_start]);
         let segment = ChunkSegment::new(&bytes)?;
         assert!(
             matches!(
                 segment.chunk(offset).unwrap_err().kind(),
-                ErrorKind::ChecksumMismatch
+                ErrorKind::ChecksumMismatch { expected, actual }
+                    if *expected == want_expected && *actual == want_actual && expected != actual
             ),
             "byte {i}"
         );

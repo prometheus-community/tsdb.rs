@@ -69,8 +69,10 @@ impl<'a> ChunkSegment<'a> {
             .split_at_checked(tagged_len)
             .ok_or(ErrorKind::UnexpectedEof)?;
         let checksum = tail.first_chunk::<4>().ok_or(ErrorKind::UnexpectedEof)?;
-        if crc32c::crc32c(tagged) != u32::from_be_bytes(*checksum) {
-            return Err(ErrorKind::ChecksumMismatch.into());
+        let expected = u32::from_be_bytes(*checksum);
+        let actual = crc32c::crc32c(tagged);
+        if actual != expected {
+            return Err(ErrorKind::ChecksumMismatch { expected, actual }.into());
         }
         EncodedChunk::new(ChunkEncoding::try_from(tagged[0])?, &tagged[1..])
     }
