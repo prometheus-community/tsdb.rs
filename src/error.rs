@@ -47,6 +47,21 @@ pub enum ErrorKind {
     UnexpectedEof,
     /// A record violates the format's invariants.
     InvalidData(&'static str),
+    /// A record's stored CRC32C differs from the computed checksum.
+    ChecksumMismatch {
+        /// Checksum stored in the record.
+        expected: u32,
+        /// Checksum computed over the record bytes.
+        actual: u32,
+    },
+    /// This reader does not support the file format version.
+    UnsupportedVersion {
+        /// Diagnostic name of the file format; intended for display, not stable matching.
+        format: &'static str,
+        /// Version found in the file. Signed and 64-bit so the same variant can
+        /// cover binary header versions and JSON `meta.json` versions.
+        version: i64,
+    },
     /// This reader does not support the chunk encoding tag.
     UnsupportedEncoding(u8),
     /// A chunk reached its maximum sample capacity (65,535 samples).
@@ -70,6 +85,15 @@ impl fmt::Display for ErrorKind {
             Self::AllocationFailed => f.write_str("TSDB allocation failed"),
             Self::UnexpectedEof => f.write_str("truncated TSDB record"),
             Self::InvalidData(reason) => write!(f, "invalid TSDB data: {reason}"),
+            Self::ChecksumMismatch { expected, actual } => {
+                write!(
+                    f,
+                    "TSDB CRC32C mismatch: expected {expected:#010x}, actual {actual:#010x}"
+                )
+            }
+            Self::UnsupportedVersion { format, version } => {
+                write!(f, "unsupported {format} version {version}")
+            }
             Self::UnsupportedEncoding(tag) => write!(f, "unsupported chunk encoding {tag}"),
             Self::ChunkCapacityExceeded => f.write_str("chunk capacity exceeded"),
             Self::OutOfOrderTimestamp => f.write_str("chunk timestamps must be nondecreasing"),
@@ -114,6 +138,49 @@ mod tests {
         assert!(matches!(
             invalid.into_kind(),
             ErrorKind::InvalidData("bad record")
+        ));
+
+        let checksum = Error::from(ErrorKind::ChecksumMismatch {
+            expected: 0x0102_0304,
+            actual: 0xdead_beef,
+        });
+        assert!(matches!(
+            checksum.kind(),
+            ErrorKind::ChecksumMismatch {
+                expected: 0x0102_0304,
+                actual: 0xdead_beef,
+            }
+        ));
+        assert_eq!(
+            checksum.to_string(),
+            "TSDB CRC32C mismatch: expected 0x01020304, actual 0xdeadbeef"
+        );
+        assert!(matches!(
+            checksum.into_kind(),
+            ErrorKind::ChecksumMismatch {
+                expected: 0x0102_0304,
+                actual: 0xdead_beef,
+            }
+        ));
+
+        let version = Error::from(ErrorKind::UnsupportedVersion {
+            format: "chunk segment",
+            version: 2,
+        });
+        assert!(matches!(
+            version.kind(),
+            ErrorKind::UnsupportedVersion {
+                format: "chunk segment",
+                version: 2,
+            }
+        ));
+        assert_eq!(version.to_string(), "unsupported chunk segment version 2");
+        assert!(matches!(
+            version.into_kind(),
+            ErrorKind::UnsupportedVersion {
+                format: "chunk segment",
+                version: 2,
+            }
         ));
 
         let unsupported = Error::from(ErrorKind::UnsupportedEncoding(99));

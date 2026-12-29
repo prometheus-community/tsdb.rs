@@ -16,6 +16,15 @@ A few principles guide the repository from day one:
 - Future goal: DataFusion pluggability. Optional [Apache DataFusion](https://datafusion.apache.org/) integration (for example, pluggable query/table interfaces) is an exploratory future goal. Any DataFusion integration should remain opt-in (for example, behind a feature flag or in a separate crate) so minimal core consumers do not inherit its dependency footprint.
 - Coexistence with Go Prometheus. Go [prometheus/prometheus](https://github.com/prometheus/prometheus) remains the reference implementation for TSDB formats and semantics.
 
+## Reading a block chunk
+
+Given the bytes of a block's `chunks/000001` file and a byte offset from the
+block index, `ChunkSegment::new(bytes)?.chunk(offset)?` returns an
+`EncodedChunk` borrowing its payload. The reader verifies the record's CRC32C
+before returning it. Call `chunk.samples()?` to decode samples on demand.
+The caller supplies the file bytes and selects the segment. Index lookup
+and head chunk files are outside this API.
+
 ## Repository layout
 
 This is an early skeleton and folder layout may evolve as functionality lands.
