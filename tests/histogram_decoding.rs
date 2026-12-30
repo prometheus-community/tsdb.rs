@@ -60,7 +60,7 @@ impl Case {
 fn cases() -> Vec<Case> {
     let json = zst::text(include_bytes!("../testdata/histogram-decoding.json.zst"));
     let cases: Vec<Case> = serde_json::from_str(&json).unwrap();
-    assert_eq!(cases.len(), 84);
+    assert_eq!(cases.len(), 85);
     cases
 }
 
@@ -130,6 +130,22 @@ fn histograms_decode_like_go() {
 }
 
 #[test]
+fn owned_chunks_move_their_payload_into_the_iterator() {
+    for case in cases() {
+        let payload = case.payload();
+        let storage = payload.as_ptr();
+        let chunk = EncodedChunk::from_bytes(case.encoding(), payload).unwrap();
+        assert_eq!(chunk.bytes().as_ptr(), storage);
+        let chunk = chunk.into_owned();
+        assert_eq!(chunk.bytes().as_ptr(), storage);
+        let decoded: Vec<_> = decode(chunk.into_samples().unwrap())
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(decoded, case.samples, "{}", case.name);
+    }
+}
+
+#[test]
 fn iterators_detach_from_their_payload_midway() {
     for case in cases() {
         let half = case.samples.len() / 2;
@@ -152,6 +168,7 @@ fn iterators_detach_from_their_payload_midway() {
         let samples: Vec<_> = direct.by_ref().map(|s| describe(&s.unwrap())).collect();
         assert_eq!(samples, case.samples[half..], "{}", case.name);
         assert!(direct.next().is_none());
+        assert_eq!(direct.size_hint(), (0, Some(0)));
         let samples: Vec<_> = decode(dispatched).map(Result::unwrap).collect();
         assert_eq!(samples, case.samples[half..], "{}", case.name);
     }
@@ -178,6 +195,8 @@ fn truncated_payloads_yield_whole_samples_then_one_error() {
                 whole += 1;
             };
             assert!(matches!(error.kind(), ErrorKind::UnexpectedEof));
+            assert_eq!(samples.size_hint(), (0, Some(0)));
+            assert!(samples.next().is_none());
             assert!(samples.next().is_none());
         }
     }
@@ -190,27 +209,43 @@ fn corrupt_payloads_never_panic() {
         let mut payload = case.payload();
         for bit in 0..payload.len() * 8 {
             payload[bit / 8] ^= 1 << (bit % 8);
-            let samples = ChunkSamples::new(case.encoding(), &payload).unwrap();
-            errors += samples.filter(Result::is_err).count();
+            let mut samples = ChunkSamples::new(case.encoding(), &payload).unwrap();
+            if let Some(error) = samples.by_ref().find_map(Result::err) {
+                assert!(matches!(
+                    error.kind(),
+                    ErrorKind::UnexpectedEof | ErrorKind::InvalidData(_)
+                ));
+                errors += 1;
+            }
+            assert_eq!(samples.size_hint(), (0, Some(0)));
+            assert!(samples.next().is_none());
+            assert!(samples.next().is_none());
             payload[bit / 8] ^= 1 << (bit % 8);
         }
     }
     assert!(errors > 0);
 }
 
+/// Packs a string of bits into bytes, padded with zeros.
+fn packed(bits: &str) -> Vec<u8> {
+    bits.as_bytes()
+        .chunks(8)
+        .map(|byte| {
+            let digits = std::str::from_utf8(byte).unwrap();
+            u8::from_str_radix(digits, 2).unwrap() << (8 - byte.len())
+        })
+        .collect()
+}
+
 /// A chunk of one histogram whose layout starts with `layout`, a string of
 /// bits, after a zero threshold of 0. Ones pad it, enough for any count.
 fn decode_layout(layout: &str) -> ErrorKind {
     let mut payload = vec![0, 1, 0, 0];
-    let padded = format!("{layout:1<4096}");
-    payload.extend(
-        padded
-            .as_bytes()
-            .chunks(8)
-            .map(|byte| u8::from_str_radix(std::str::from_utf8(byte).unwrap(), 2).unwrap()),
-    );
+    payload.extend(packed(&format!("{layout:1<4096}")));
     let mut samples = HistogramSamples::new(&payload).unwrap();
     let error = samples.next().unwrap().unwrap_err();
+    assert_eq!(samples.size_hint(), (0, Some(0)));
+    assert!(samples.next().is_none());
     assert!(samples.next().is_none());
     error.into_kind()
 }
@@ -238,10 +273,27 @@ fn layouts_that_go_would_truncate_or_allocate_for_are_rejected() {
     for layout in [
         format!("0{}", wide(-1)),
         format!("010001{}00", wide(i64::from(u32::MAX))),
+        // Two spans whose lengths add up to zero in 32 bits.
+        format!("010010{}010001000", wide(i64::from(u32::MAX))),
         format!("{custom_schema}00{}", wide(i64::MAX)),
     ] {
         assert!(matches!(decode_layout(&layout), ErrorKind::UnexpectedEof));
     }
+}
+
+#[test]
+fn negative_span_gaps_of_reserved_schemas_are_rejected() {
+    // Two spans of one bucket, at offsets 0 and -1.
+    let spans = "100101000101000110111";
+    assert!(matches!(
+        decode_layout(&format!("110001001{spans}0")),
+        ErrorKind::InvalidData("negative histogram span offset")
+    ));
+    // The same on the negative side.
+    assert!(matches!(
+        decode_layout(&format!("1100010010{spans}")),
+        ErrorKind::InvalidData("negative histogram span offset")
+    ));
 }
 
 #[test]

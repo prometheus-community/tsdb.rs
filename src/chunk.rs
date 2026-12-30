@@ -78,9 +78,9 @@ impl fmt::Display for ChunkEncoding {
 
 /// A fallible iterator over any supported Prometheus chunk payload.
 ///
-/// Accepts every [`ChunkEncoding`]. The payload includes its chunk header (the
-/// sample count, then for all but XOR one byte of flags), but excludes segment
-/// framing and CRC32C.
+/// Accepts every [`ChunkEncoding`]. The payload includes its chunk header (two
+/// bytes for XOR, three for all other encodings), but excludes segment framing
+/// and CRC32C.
 #[derive(Clone, Debug)]
 pub struct ChunkSamples<'a> {
     decoder: Decoder<'a>,
@@ -217,7 +217,7 @@ impl<'a> EncodedChunk<'a> {
         let count = u16::from_be_bytes([bytes[0], bytes[1]]);
         usize::from(match self.encoding {
             ChunkEncoding::HistogramSt => count & histogram_chunk::ST_SAMPLE_COUNT_MASK,
-            _ => count,
+            ChunkEncoding::Xor | ChunkEncoding::Xor2 | ChunkEncoding::Histogram => count,
         })
     }
 
@@ -399,45 +399,30 @@ mod tests {
 
     #[test]
     fn rejects_short_headers() {
-        for short in [&[][..], &[0]] {
-            assert!(matches!(
-                EncodedChunk::new(ChunkEncoding::Xor, short)
-                    .as_ref()
-                    .map_err(|e| e.kind()),
-                Err(ErrorKind::UnexpectedEof)
-            ));
-            assert!(matches!(
-                EncodedChunk::from_bytes(ChunkEncoding::Xor, short.to_vec())
-                    .as_ref()
-                    .map_err(|e| e.kind()),
-                Err(ErrorKind::UnexpectedEof)
-            ));
-            assert!(matches!(
-                ChunkSamples::new(ChunkEncoding::Xor, short)
-                    .as_ref()
-                    .map_err(|e| e.kind()),
-                Err(ErrorKind::UnexpectedEof)
-            ));
-        }
-        for short in [&[][..], &[0], &[0, 0]] {
-            assert!(matches!(
-                EncodedChunk::new(ChunkEncoding::Xor2, short)
-                    .as_ref()
-                    .map_err(|e| e.kind()),
-                Err(ErrorKind::UnexpectedEof)
-            ));
-            assert!(matches!(
-                EncodedChunk::from_bytes(ChunkEncoding::Xor2, short.to_vec())
-                    .as_ref()
-                    .map_err(|e| e.kind()),
-                Err(ErrorKind::UnexpectedEof)
-            ));
-            assert!(matches!(
-                ChunkSamples::new(ChunkEncoding::Xor2, short)
-                    .as_ref()
-                    .map_err(|e| e.kind()),
-                Err(ErrorKind::UnexpectedEof)
-            ));
+        for (encoding, header_length) in [
+            (ChunkEncoding::Xor, 2),
+            (ChunkEncoding::Histogram, 3),
+            (ChunkEncoding::Xor2, 3),
+            (ChunkEncoding::HistogramSt, 3),
+        ] {
+            let header = [0; 3];
+            for length in 0..header_length {
+                let short = &header[..length];
+                for error in [
+                    EncodedChunk::new(encoding, short).err(),
+                    EncodedChunk::from_bytes(encoding, short.to_vec()).err(),
+                    ChunkSamples::new(encoding, short).err(),
+                ] {
+                    assert!(
+                        matches!(error.unwrap().kind(), ErrorKind::UnexpectedEof),
+                        "{encoding} {length}"
+                    );
+                }
+            }
+            let header = &header[..header_length];
+            let chunk = EncodedChunk::from_bytes(encoding, header.to_vec()).unwrap();
+            assert_eq!(chunk.num_samples(), 0);
+            assert!(chunk.into_samples().unwrap().next().is_none());
         }
     }
 

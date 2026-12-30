@@ -388,3 +388,71 @@ impl XorValue {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::encode::BitBytes;
+
+    /// Applies the fields, given with their widths, to a sum of zero bits.
+    fn advance(sum: &mut XorValue, fields: &[(u64, u32)]) -> Result<u64> {
+        let mut bytes = BitBytes::default();
+        for &(value, width) in fields {
+            bytes.write(value, width);
+        }
+        sum.advance(&mut Bits::new(&bytes.bytes))?;
+        Ok(sum.bits)
+    }
+
+    #[test]
+    fn sum_windows_must_fit_in_64_bits() {
+        // Leading zeros and raw width, where 0 is 64.
+        for (leading, width) in [(1, 0), (31, 0), (31, 34), (2, 63)] {
+            let fields = [(0b11, 2), (leading, 5), (width, 6), (u64::MAX, 64)];
+            let error = advance(&mut XorValue::default(), &fields).unwrap_err();
+            assert!(matches!(
+                error.kind(),
+                ErrorKind::InvalidData("invalid histogram sum window")
+            ));
+        }
+        for (leading, width, expected) in [
+            (31, 33, (1 << 33) - 1),
+            (0, 0, u64::MAX),
+            (1, 63, u64::MAX >> 1),
+        ] {
+            let fields = [(0b11, 2), (leading, 5), (width, 6), (u64::MAX, 64)];
+            let sum = advance(&mut XorValue::default(), &fields).unwrap();
+            assert_eq!(sum, expected);
+        }
+    }
+
+    #[test]
+    fn sum_window_reuse_before_any_window_has_64_bits() {
+        let mut sum = XorValue::default();
+        let value = 0x8000_0000_0000_0001;
+        assert_eq!(advance(&mut sum, &[(0b10, 2), (value, 64)]).unwrap(), value);
+        // Then it reuses the last window: four bits after 31 leading zeros.
+        let fields = [(0b11, 2), (31, 5), (4, 6), (0, 4)];
+        assert_eq!(advance(&mut sum, &fields).unwrap(), value);
+        let reused = advance(&mut sum, &[(0b10, 2), (0b1001, 4)]).unwrap();
+        assert_eq!(reused, value ^ (0b1001 << 29));
+    }
+
+    #[test]
+    fn constructors_reject_short_headers() {
+        for header in [&[][..], &[0], &[0, 0]] {
+            for samples in [
+                HistogramSamples::new(header),
+                HistogramSamples::with_start_timestamps(header),
+            ] {
+                assert!(matches!(
+                    samples.unwrap_err().kind(),
+                    ErrorKind::UnexpectedEof
+                ));
+            }
+        }
+        assert!(HistogramSamples::new(&[0; 3]).unwrap().next().is_none());
+        let mut samples = HistogramSamples::with_start_timestamps(&[0; 3]).unwrap();
+        assert!(samples.next().is_none());
+    }
+}

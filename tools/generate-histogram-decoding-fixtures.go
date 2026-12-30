@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 
 	"github.com/prometheus/prometheus/model/histogram"
@@ -65,16 +66,35 @@ func encode(name string, enc chunkenc.Encoding, points []point) fixture {
 	must(err)
 	app, err := c.Appender()
 	must(err)
+	// Go ignores the "not reset" hint of a first sample, and only writes that
+	// header when it can compare the sample with the chunk before.
+	var prev chunkenc.Appender
+	if len(points) > 0 && points[0].h.CounterResetHint == histogram.NotCounterReset {
+		before, err := chunkenc.NewEmptyChunk(enc)
+		must(err)
+		prev, err = before.Appender()
+		must(err)
+		_, _, prev, err = prev.AppendHistogram(nil, points[0].st, points[0].t-1, points[0].h.Copy(), true)
+		must(err)
+	}
 	for i, p := range points {
 		// Reopening the chunk also checks that Go can read what it wrote.
 		if i%10 == 9 {
 			app, err = c.Appender()
 			must(err)
 		}
-		_, _, app, err = app.AppendHistogram(nil, p.st, p.t, p.h.Copy(), true)
+		_, _, app, err = app.AppendHistogram(prev, p.st, p.t, p.h.Copy(), true)
 		must(err)
 	}
-	f := fixture{Name: name, Encoding: uint8(enc), Hex: hex.EncodeToString(c.Bytes()), Samples: []sample{}}
+	f := read(name, c)
+	if len(f.Samples) != len(points) {
+		panic("Go decoded a different number of samples")
+	}
+	return f
+}
+
+func read(name string, c chunkenc.Chunk) fixture {
+	f := fixture{Name: name, Encoding: uint8(c.Encoding()), Hex: hex.EncodeToString(c.Bytes()), Samples: []sample{}}
 	it := c.Iterator(nil)
 	for it.Next() == chunkenc.ValHistogram {
 		t, h := it.AtHistogram(nil)
@@ -88,9 +108,6 @@ func encode(name string, enc chunkenc.Encoding, points []point) fixture {
 		})
 	}
 	must(it.Err())
-	if len(f.Samples) != len(points) {
-		panic("Go decoded a different number of samples")
-	}
 	return f
 }
 
@@ -168,6 +185,29 @@ func main() {
 			}
 			add("hint_"+name, points)
 		}
+		if enc == chunkenc.EncHistogram {
+			// The low six bits of this header are unused, and Go ignores them.
+			for _, header := range []byte{0x3f, 0x7f, 0xbf, 0xc1, 0xff} {
+				payload, err := hex.DecodeString(encode("", enc, series(3, 1, spans, negative, nil)).Hex)
+				must(err)
+				payload[2] = header
+				c, err := chunkenc.FromData(enc, payload)
+				must(err)
+				out = append(out, read(fmt.Sprintf("header_%02x", header), c))
+			}
+		} else {
+			// There they are the high bits of the sample count.
+			for hint, name := range []string{"unknown", "reset", "not_reset", "gauge"} {
+				points := series(300, 1, nil, nil, nil)
+				for i := range points {
+					points[i].h.CounterResetHint = histogram.UnknownCounterReset
+					if i == 0 || histogram.CounterResetHint(hint) == histogram.GaugeType {
+						points[i].h.CounterResetHint = histogram.CounterResetHint(hint)
+					}
+				}
+				add("hint_"+name+"_300", points)
+			}
+		}
 		// Schemas from 9 are reserved, and reduced to 8 when read.
 		for _, schema := range []int32{-9, -4, 0, 8, 9, 10, 20, 39, 40, 52} {
 			add(fmt.Sprintf("schema_%d", schema), series(3, schema, spans, negative, nil))
@@ -198,7 +238,9 @@ func main() {
 		add("stale_first", points)
 
 		// Gauges can take any value: cover every varbit width and sum window.
+		// Timestamps take the same values, sorted.
 		points = nil
+		var timestamps []int64
 		for i := range 64 {
 			for _, v := range []int64{1 << i, -(1 << i), 1<<i - 1} {
 				h := &histogram.Histogram{
@@ -209,28 +251,35 @@ func main() {
 				if value.IsStaleNaN(h.Sum) {
 					h.Sum = 0
 				}
-				points = append(points, point{v / 7, v, h})
+				points = append(points, point{h: h})
+				timestamps = append(timestamps, v)
 			}
+		}
+		slices.Sort(timestamps)
+		for i, t := range timestamps {
+			points[i].st, points[i].t = t/7, t
 		}
 		add("gauge_every_width", points)
 
-		// The start timestamp header counts at most 127 unchanged samples.
-		for _, change := range []int{0, 1, 2, 126, 127, 128, 140} {
-			points := series(140, 0, nil, nil, nil)
-			for i := range points {
-				points[i].st = -100
-				if i >= change {
-					points[i].st = points[i].t - int64(i)
+		if enc == chunkenc.EncHistogramST {
+			// The start timestamp header counts at most 127 unchanged samples.
+			for _, change := range []int{0, 1, 2, 126, 127, 128, 140} {
+				points := series(140, 0, nil, nil, nil)
+				for i := range points {
+					points[i].st = -100
+					if i >= change {
+						points[i].st = points[i].t - int64(i)
+					}
 				}
+				add(fmt.Sprintf("start_changes_at_%d", change), points)
 			}
-			add(fmt.Sprintf("start_changes_at_%d", change), points)
+			points = series(5, 0, nil, nil, nil)
+			for i := range points {
+				points[i].st = 0
+			}
+			points[3].st = points[3].t - 7
+			add("start_unknown_then_known_then_unknown", points)
 		}
-		points = series(5, 0, nil, nil, nil)
-		for i := range points {
-			points[i].st = 0
-		}
-		points[3].st = points[3].t - 7
-		add("start_unknown_then_known_then_unknown", points)
 
 		// Also used by benches/histogram_decode.rs.
 		add("exponential_120", series(120, 3, spans, negative, nil))
