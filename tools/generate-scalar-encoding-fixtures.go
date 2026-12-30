@@ -74,6 +74,7 @@ func main() {
 			math.Float64bits(math.Inf(-1)),
 			0x7ff0000000000002,
 			math.Float64bits(math.Inf(-1)), // Returns to the value before the stale marker.
+			0x7ff0000000000002,             // Followed by a changed value.
 			0x8000000000000000,
 			0x7ff8000000001234,
 		}

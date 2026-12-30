@@ -1,13 +1,13 @@
 {
   "prometheus_commit": "bd517f6636ce1b6263dada9dfecb3fe92c84d96f",
-  "generated": "2026-12-24",
+  "generated": "2026-12-30",
   "cases": 48,
-  "input_samples": 182586,
-  "exact_payload_snapshots": 5086,
+  "input_samples": 182630,
+  "exact_payload_snapshots": 5130,
   "reproducibility": "Two independent Go generations are byte-identical. Go scalar codec source files have no worktree diff.",
   "sha256": {
-    "tools/generate-scalar-encoding-fixtures.go": "c925a23c59fd406ecfdff869acfd5d9423c99cbcf559a212e7191b908b414b66",
-    "testdata/scalar-encoding.json": "480c27c8b57fef12b98913f491639763424347fc9934f694b669774bc50f4ad9",
+    "tools/generate-scalar-encoding-fixtures.go": "97ab153a20a55d3ba95a57bb1b5448ec42f7addb98e9834042b35c7a4ec8923a",
+    "testdata/scalar-encoding.json": "c9351b514de922c064c75ed64a28673c8a4fa0f8d33bfc6e7cadc594d3fb84ae",
     "testdata/scalar-replay/sizes.json": "d5cc96b7e49f6a822642e22296df24606a2ad0e1b2a48681e01efed8e3b3701b"
   }
 }
