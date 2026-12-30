@@ -1,5 +1,7 @@
 //! Scalar chunk encoding.
 
+use std::num::NonZeroI64;
+
 use crate::ErrorKind;
 use crate::{
     Result, Sample,
@@ -23,7 +25,6 @@ pub enum FloatChunkEncoding {
 /// `chunkenc.XOR2Chunk` appenders.
 #[derive(Clone, Debug)]
 pub(crate) struct ScalarChunk {
-    encoding: FloatChunkEncoding,
     sink: BitBytes,
     count: usize,
     timestamp: i64,
@@ -50,7 +51,6 @@ impl ScalarChunk {
         };
         sink.write(0, header_bits);
         Ok(Self {
-            encoding,
             sink,
             count: 0,
             timestamp: 0,
@@ -64,12 +64,13 @@ impl ScalarChunk {
         })
     }
 
-    /// Append one sample, checking capacity and timestamp order first.
-    pub(crate) fn append_checked(&mut self, sample: Sample<f64>) -> Result<()> {
+    /// Check that a sample can be appended, and reserve room for it.
+    #[inline]
+    fn prepare(&mut self, timestamp: i64) -> Result<()> {
         if self.count == usize::from(u16::MAX) {
             return Err(ErrorKind::ChunkCapacityExceeded.into());
         }
-        if self.count > 0 && sample.timestamp < self.timestamp {
+        if self.count > 0 && timestamp < self.timestamp {
             return Err(ErrorKind::OutOfOrderTimestamp.into());
         }
         // A sample needs at most 80 timestamp, 78 value and 72 ST bits.
@@ -77,25 +78,7 @@ impl ScalarChunk {
             .bytes
             .try_reserve(32)
             .map_err(|_| ErrorKind::AllocationFailed)?;
-        self.append(sample.timestamp, sample.start_timestamp, sample.value);
         Ok(())
-    }
-
-    #[inline]
-    fn append(
-        &mut self,
-        timestamp: i64,
-        start_timestamp: Option<std::num::NonZeroI64>,
-        value: f64,
-    ) {
-        match self.encoding {
-            FloatChunkEncoding::Xor => self.append_xor(timestamp, value.to_bits()),
-            FloatChunkEncoding::Xor2 => self.append_xor2(
-                timestamp,
-                start_timestamp.map_or(0, std::num::NonZeroI64::get),
-                value.to_bits(),
-            ),
-        }
     }
 
     /// Go's `xorAppender.Append`. Start timestamps are not stored.
@@ -323,8 +306,21 @@ pub(crate) fn encode(
     samples: impl IntoIterator<Item = Sample<f64>>,
 ) -> Result<Vec<u8>> {
     let mut chunk = ScalarChunk::new(encoding)?;
-    for sample in samples {
-        chunk.append_checked(sample)?;
+    // One loop per encoding, to not branch on the encoding for every sample.
+    match encoding {
+        FloatChunkEncoding::Xor => {
+            for sample in samples {
+                chunk.prepare(sample.timestamp)?;
+                chunk.append_xor(sample.timestamp, sample.value.to_bits());
+            }
+        }
+        FloatChunkEncoding::Xor2 => {
+            for sample in samples {
+                chunk.prepare(sample.timestamp)?;
+                let start = sample.start_timestamp.map_or(0, NonZeroI64::get);
+                chunk.append_xor2(sample.timestamp, start, sample.value.to_bits());
+            }
+        }
     }
     Ok(chunk.into_bytes())
 }
@@ -363,11 +359,11 @@ mod tests {
             };
             let mut chunk = ScalarChunk::new(encoding).unwrap();
             for (i, p) in case.points.iter().enumerate() {
-                chunk.append(
-                    p.time,
-                    std::num::NonZeroI64::new(p.start),
-                    f64::from_bits(u64::from_str_radix(&p.bits, 16).unwrap()),
-                );
+                let bits = u64::from_str_radix(&p.bits, 16).unwrap();
+                match encoding {
+                    FloatChunkEncoding::Xor => chunk.append_xor(p.time, bits),
+                    FloatChunkEncoding::Xor2 => chunk.append_xor2(p.time, p.start, bits),
+                }
                 assert_eq!(
                     chunk.sink.len(),
                     p.bytes,
@@ -387,15 +383,15 @@ mod tests {
         for (extra, expected_trailing) in [(5u32, 20u32), (6, 26)] {
             let mut chunk = ScalarChunk::new(FloatChunkEncoding::Xor2).unwrap();
             let mut v = 0u64;
-            chunk.append(0, None, f64::from_bits(v));
+            chunk.append_xor2(0, 0, v);
             // Sample 1 establishes window (leading = 20, trailing = 20).
             v ^= (1u64 << (63 - 20)) | (1u64 << 20);
-            chunk.append(10, None, f64::from_bits(v));
+            chunk.append_xor2(10, 0, v);
             assert_eq!((chunk.leading, chunk.trailing), (20, 20));
             // Sample 2 has dod == 0, leading = 19 (< 20), trailing = 20 + extra
             // => union_extra == extra.
             v ^= (1u64 << (63 - 19)) | (1u64 << (20 + extra));
-            chunk.append(20, None, f64::from_bits(v));
+            chunk.append_xor2(20, 0, v);
             assert_eq!(
                 (chunk.leading, chunk.trailing),
                 (19, expected_trailing),
@@ -424,7 +420,7 @@ mod tests {
             let mut chunk = ScalarChunk::new(FloatChunkEncoding::Xor2).unwrap();
             for (i, &bits) in values.iter().enumerate() {
                 assert_eq!(chunk.leading, 255, "sample {i} of {values:x?}");
-                chunk.append(i as i64 * 10, None, f64::from_bits(bits));
+                chunk.append_xor2(i as i64 * 10, 0, bits);
             }
             assert_eq!(
                 (chunk.leading, chunk.trailing),
