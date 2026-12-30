@@ -337,6 +337,52 @@ fn negative_span_gaps_of_reserved_schemas_are_rejected() {
     ));
 }
 
+/// Decodes samples without buckets at timestamps given as deltas of deltas.
+fn decode_timestamps(deltas_of_deltas: &[i64]) -> (Vec<i64>, Option<ErrorKind>) {
+    // Zero threshold 0, schema 0 and no spans.
+    let mut bits = "0".repeat(11);
+    for (index, delta) in deltas_of_deltas.iter().enumerate() {
+        // Zero counts and sum. The first sum has 64 bits.
+        let sum_bits = if index == 0 { 64 } else { 1 };
+        bits += &format!("11111111{delta:064b}00{}", "0".repeat(sum_bits));
+    }
+    let mut payload = vec![0, deltas_of_deltas.len() as u8, 0];
+    payload.extend(packed(&bits));
+    let mut samples = HistogramSamples::new(&payload).unwrap();
+    let mut timestamps = Vec::new();
+    let mut error = None;
+    for sample in samples.by_ref() {
+        match sample {
+            Ok(sample) => timestamps.push(sample.timestamp),
+            Err(e) => error = Some(e.into_kind()),
+        }
+    }
+    assert_eq!(samples.size_hint(), (0, Some(0)));
+    assert!(samples.next().is_none());
+    (timestamps, error)
+}
+
+#[test]
+fn timestamps_cover_their_range_but_never_decrease() {
+    let (timestamps, error) = decode_timestamps(&[i64::MIN, -1, 1]);
+    assert_eq!(timestamps, [i64::MIN, i64::MAX, i64::MAX]);
+    assert!(error.is_none());
+
+    for (deltas, valid) in [
+        // An overflow, a negative first delta, and a delta that gets negative.
+        (&[i64::MAX, 1][..], &[i64::MAX][..]),
+        (&[10, -1], &[10]),
+        (&[10, 5, -6], &[10, 15]),
+    ] {
+        let (timestamps, error) = decode_timestamps(deltas);
+        assert_eq!(timestamps, valid);
+        assert!(matches!(
+            error,
+            Some(ErrorKind::InvalidData("histogram timestamp overflow"))
+        ));
+    }
+}
+
 #[test]
 fn start_timestamp_chunks_share_the_count_with_the_reset_header() {
     let count = |encoding, header: [u8; 3]| {

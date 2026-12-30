@@ -28,6 +28,9 @@ const GAUGE: u8 = 0b1100_0000;
 /// of the first sample is [`CounterResetHint::Unknown`] unless the chunk holds
 /// gauges, whatever the header says: the chunk before it may be missing.
 ///
+/// Timestamps never decrease: like in the float decoders, and unlike in Go, a
+/// delta that is negative or overflows is an error.
+///
 /// An error exhausts the iterator.
 #[derive(Clone, Debug)]
 pub struct HistogramSamples<'a> {
@@ -39,7 +42,7 @@ pub struct HistogramSamples<'a> {
     decoded: u16,
     layout: Layout,
     timestamp: i64,
-    timestamp_delta: i64,
+    timestamp_delta: u64,
     count: Counter,
     zero_count: Counter,
     sum: XorValue,
@@ -155,11 +158,15 @@ impl<'a> HistogramSamples<'a> {
     }
 
     /// Decodes a later sample. All its integers are deltas of deltas; for the
-    /// second sample the previous delta is zero. Like in Go, they wrap.
+    /// second sample the previous delta is zero. Like in Go, they wrap, except
+    /// for the timestamp.
     fn decode_next(&mut self) -> Result<()> {
         let bits = &mut self.bits;
-        self.timestamp_delta = self.timestamp_delta.wrapping_add(bits.varbit_int()?);
-        self.timestamp = self.timestamp.wrapping_add(self.timestamp_delta);
+        self.timestamp_delta = self.timestamp_delta.wrapping_add(bits.varbit_int()? as u64);
+        self.timestamp = self
+            .timestamp
+            .checked_add_unsigned(self.timestamp_delta)
+            .ok_or(ErrorKind::InvalidData("histogram timestamp overflow"))?;
         self.count.advance(bits)?;
         self.zero_count.advance(bits)?;
         self.sum.advance(bits)?;
