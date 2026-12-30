@@ -410,4 +410,27 @@ mod tests {
             assert_eq!(decoded[2].value.to_bits(), v);
         }
     }
+
+    #[test]
+    fn xor2_first_window_is_not_widened() {
+        // Before the first value header there is no window to widen. Taking the
+        // initial `trailing` of 0 as one would cost no more than half of the
+        // overhead here: 6 bits after a timestamp change, 5 with dod == 0.
+        let cases = [
+            (vec![0, 1u64 << 6], 6),
+            (vec![STALE_NAN, STALE_NAN, 1u64 << 5], 5),
+        ];
+        for (values, expected_trailing) in cases {
+            let mut chunk = ScalarChunk::new(FloatChunkEncoding::Xor2).unwrap();
+            for (i, &bits) in values.iter().enumerate() {
+                assert_eq!(chunk.leading, 255, "sample {i} of {values:x?}");
+                chunk.append(i as i64 * 10, None, f64::from_bits(bits));
+            }
+            assert_eq!(
+                (chunk.leading, chunk.trailing),
+                (31, expected_trailing),
+                "{values:x?}"
+            );
+        }
+    }
 }
