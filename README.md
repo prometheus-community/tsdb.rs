@@ -22,7 +22,7 @@ This is an early skeleton and folder layout may evolve as functionality lands.
 
 | Path | Scope |
 | :--- | :--- |
-| [`src`](./src) | `prometheus-tsdb` crate source (XOR and XOR2 float chunk encoding/decoding). |
+| [`src`](./src) | `prometheus-tsdb` crate source (XOR and XOR2 float chunk encoding/decoding, integer native histogram chunk decoding). |
 | [`benches`](./benches) | Microbenchmarks using `benchfmt.rs`. |
 | [`tests`](./tests) | Integration tests comparing Rust codec output against Go Prometheus fixtures. |
 | [`testdata`](./testdata) | Test fixtures and reference data generated from Go Prometheus ([details](./testdata/README.md)). |

@@ -236,6 +236,12 @@ impl<'a> Bits<'a> {
     }
 
     #[inline]
+    pub(crate) fn varbit_uint(&mut self) -> Result<u64> {
+        let width = self.varbit_width()?;
+        self.read(width)
+    }
+
+    #[inline]
     pub(crate) fn varbit_int(&mut self) -> Result<i64> {
         let width = self.varbit_width()?;
         let bits = self.read(width)?;
@@ -463,6 +469,7 @@ mod tests {
             let width = bits.varbit_width().unwrap();
             assert_eq!(bits.read(width).unwrap(), expected_unsigned);
             assert_eq!(bits.remaining_bits(), bytes.len() * 8 - consumed);
+            assert_eq!(Bits::new(bytes).varbit_uint().unwrap(), expected_unsigned);
             assert_eq!(
                 Bits::new(bytes).varbit_int().unwrap(),
                 if expected_unsigned == 0 { 0 } else { -1 }

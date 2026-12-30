@@ -7,6 +7,7 @@ Do not edit them by hand.
 | Fixture | Generator | Used by |
 | --- | --- | --- |
 | `codec-edges.json` | `generate-codec-edge-fixtures.go` | `src/xor.rs` and `src/xor2.rs` unit tests |
+| `histogram-decoding.json.zst` | `generate-histogram-decoding-fixtures.go` | `tests/histogram_decoding.rs` and `benches/histogram_decode.rs` |
 | `scalar-encoding.json.zst` | `generate-scalar-encoding-fixtures.go` ([details](SCALAR-ENCODING.md)) | `tests/scalar_encoding.rs` |
 | `scalar-replay/sizes.json.zst` | `generate-scalar-replay-fixtures.go -sizes-only` | `src/scalar_chunk.rs` unit tests, and input of `generate-scalar-encoding-fixtures.go` |
 
