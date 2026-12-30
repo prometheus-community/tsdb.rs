@@ -1,11 +1,11 @@
 //! Integer native histogram chunk decoding, like Go's `chunkenc/histogram.go`,
 //! `histogram_st.go` and `histogram_meta.go`.
-use std::{borrow::Cow, iter::FusedIterator};
+use std::{borrow::Cow, iter::FusedIterator, sync::Arc};
 
 use crate::{
     CounterResetHint, ErrorKind, Histogram, Result, Sample, Span,
     bits::Bits,
-    histogram::{CUSTOM_BUCKETS_SCHEMA, is_known_schema},
+    histogram::{CUSTOM_BUCKETS_SCHEMA, Reduction, SCHEMA_MAX, is_known_schema, try_with_capacity},
     sample::is_stale_nan,
     st::StartTimestamp,
 };
@@ -21,7 +21,8 @@ const GAUGE: u8 = 0b1100_0000;
 /// Decodes integer native histogram chunk payloads.
 ///
 /// The input includes the three-byte chunk header and excludes the segment's
-/// length, encoding tag and checksum. Every sample owns its histogram.
+/// length, encoding tag and checksum. Every sample owns its buckets. The spans
+/// and the custom bounds are stored once per chunk, and its samples share them.
 ///
 /// Like Go, a stale sample has only its `sum` set, and the counter reset hint
 /// of the first sample is [`CounterResetHint::Unknown`] unless the chunk holds
@@ -150,7 +151,7 @@ impl<'a> HistogramSamples<'a> {
         self.sum.bits = bits.read(64)?;
         self.positive = Buckets::read(bits, &self.layout.positive_spans)?;
         self.negative = Buckets::read(bits, &self.layout.negative_spans)?;
-        Ok(())
+        self.layout.reduce(&mut self.positive, &mut self.negative)
     }
 
     /// Decodes a later sample. All its integers are deltas of deltas; for the
@@ -179,7 +180,7 @@ impl<'a> HistogramSamples<'a> {
                 ..Default::default()
             });
         }
-        let mut histogram = Histogram {
+        Ok(Histogram {
             counter_reset_hint: if self.gauge {
                 CounterResetHint::Gauge
             } else if self.decoded > 0 {
@@ -192,14 +193,12 @@ impl<'a> HistogramSamples<'a> {
             zero_count: self.zero_count.value,
             count: self.count.value,
             sum,
-            positive_spans: self.layout.positive_spans.clone(),
-            negative_spans: self.layout.negative_spans.clone(),
-            positive_buckets: self.positive.values.clone(),
-            negative_buckets: self.negative.values.clone(),
-            custom_values: self.layout.custom_values.clone(),
-        };
-        histogram.reduce_reserved_resolution()?;
-        Ok(histogram)
+            positive_spans: Arc::clone(&self.layout.positive_spans),
+            negative_spans: Arc::clone(&self.layout.negative_spans),
+            positive_buckets: self.positive.output()?,
+            negative_buckets: self.negative.output()?,
+            custom_values: Arc::clone(&self.layout.custom_values),
+        })
     }
 }
 
@@ -228,13 +227,16 @@ impl Iterator for HistogramSamples<'_> {
 impl FusedIterator for HistogramSamples<'_> {}
 
 /// What all histograms of a chunk share, stored once before the first sample.
+///
+/// Empty spans and custom bounds take no space in later samples, so copying
+/// them for each sample would not be bounded by the size of the chunk.
 #[derive(Clone, Debug, Default)]
 struct Layout {
     schema: i32,
     zero_threshold: f64,
-    positive_spans: Vec<Span>,
-    negative_spans: Vec<Span>,
-    custom_values: Vec<f64>,
+    positive_spans: Arc<[Span]>,
+    negative_spans: Arc<[Span]>,
+    custom_values: Arc<[f64]>,
 }
 
 impl Layout {
@@ -252,14 +254,34 @@ impl Layout {
         Ok(Self {
             schema,
             zero_threshold,
-            positive_spans: read_spans(bits)?,
-            negative_spans: read_spans(bits)?,
+            // `Arc` has no fallible constructor for slices. These copies are
+            // made once per chunk, of vectors that `allocate` has bounded.
+            positive_spans: read_spans(bits)?.into(),
+            negative_spans: read_spans(bits)?.into(),
             custom_values: if schema == CUSTOM_BUCKETS_SCHEMA {
-                read_custom_values(bits)?
+                read_custom_values(bits)?.into()
             } else {
-                Vec::new()
+                Arc::default()
             },
         })
+    }
+
+    /// Reduces the reserved schemas 9 to 52 to schema 8, like Go.
+    fn reduce(&mut self, positive: &mut Buckets, negative: &mut Buckets) -> Result<()> {
+        if self.schema <= SCHEMA_MAX {
+            return Ok(());
+        }
+        let shift = self.schema - SCHEMA_MAX;
+        for (spans, buckets) in [
+            (&mut self.positive_spans, positive),
+            (&mut self.negative_spans, negative),
+        ] {
+            let (reduced, reduction) = Reduction::new(spans, buckets.values.len(), shift)?;
+            *spans = reduced.into();
+            buckets.reduction = Some(reduction);
+        }
+        self.schema = SCHEMA_MAX;
+        Ok(())
     }
 }
 
@@ -270,11 +292,7 @@ fn allocate<T>(count: u64, min_bits: usize, bits: &Bits<'_>) -> Result<Vec<T>> {
         .ok()
         .filter(|&count| count <= bits.remaining_bits() / min_bits)
         .ok_or(ErrorKind::UnexpectedEof)?;
-    let mut items = Vec::new();
-    items
-        .try_reserve_exact(count)
-        .map_err(|_| ErrorKind::AllocationFailed)?;
-    Ok(items)
+    try_with_capacity(count)
 }
 
 fn read_spans(bits: &mut Bits<'_>) -> Result<Vec<Span>> {
@@ -325,6 +343,8 @@ struct Buckets {
     values: Vec<i64>,
     /// Differences of `values` from the previous sample.
     deltas: Vec<i64>,
+    /// Present only in reserved schemas.
+    reduction: Option<Reduction>,
 }
 
 impl Buckets {
@@ -338,7 +358,21 @@ impl Buckets {
             values.push(bits.varbit_int()?);
             deltas.push(0);
         }
-        Ok(Self { values, deltas })
+        Ok(Self {
+            values,
+            deltas,
+            reduction: None,
+        })
+    }
+
+    /// The buckets for a sample's histogram, in at most the supported resolution.
+    fn output(&self) -> Result<Vec<i64>> {
+        if let Some(reduction) = &self.reduction {
+            return reduction.apply(&self.values);
+        }
+        let mut values = try_with_capacity(self.values.len())?;
+        values.extend_from_slice(&self.values);
+        Ok(values)
     }
 
     fn advance(&mut self, bits: &mut Bits<'_>) -> Result<()> {

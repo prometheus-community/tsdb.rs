@@ -1,4 +1,6 @@
 //! The native histogram model, like Go's `model/histogram`.
+use std::sync::Arc;
+
 use crate::{ErrorKind, Result};
 
 /// Whether a native histogram follows a counter reset.
@@ -28,6 +30,9 @@ pub struct Span {
 }
 
 /// A native histogram with integer counts, like Go's `histogram.Histogram`.
+///
+/// Spans and custom bounds are reference-counted, because all the histograms of
+/// a chunk have the same ones. Build them with `vec.into()`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Histogram {
     /// Counter reset information relative to the preceding sample.
@@ -45,21 +50,22 @@ pub struct Histogram {
     /// Sum of observations, or the Prometheus stale marker.
     pub sum: f64,
     /// Spans of the positive buckets, or of the custom buckets.
-    pub positive_spans: Vec<Span>,
+    pub positive_spans: Arc<[Span]>,
     /// Spans of the negative buckets.
-    pub negative_spans: Vec<Span>,
+    pub negative_spans: Arc<[Span]>,
     /// Positive bucket counts: the first is absolute, each other one is the
     /// difference from the bucket before it.
     pub positive_buckets: Vec<i64>,
     /// Negative bucket counts, stored like `positive_buckets`.
     pub negative_buckets: Vec<i64>,
     /// Upper bounds of the custom buckets, without the final `+Inf`.
-    pub custom_values: Vec<f64>,
+    pub custom_values: Arc<[f64]>,
 }
 
 /// Schema of histograms with custom bucket bounds.
 pub(crate) const CUSTOM_BUCKETS_SCHEMA: i32 = -53;
-const SCHEMA_MAX: i32 = 8;
+/// The finest supported exponential schema.
+pub(crate) const SCHEMA_MAX: i32 = 8;
 const SCHEMA_MAX_RESERVED: i32 = 52;
 const SCHEMA_MIN_RESERVED: i32 = -9;
 
@@ -69,80 +75,111 @@ pub(crate) fn is_known_schema(schema: i32) -> bool {
     schema == CUSTOM_BUCKETS_SCHEMA || (SCHEMA_MIN_RESERVED..=SCHEMA_MAX_RESERVED).contains(&schema)
 }
 
-impl Histogram {
-    /// Reduces the reserved schemas 9 to 52 to schema 8, in place.
-    ///
-    /// The spans must describe exactly the buckets present.
-    pub(crate) fn reduce_reserved_resolution(&mut self) -> Result<()> {
-        if self.schema <= SCHEMA_MAX {
-            return Ok(());
-        }
-        let shift = self.schema - SCHEMA_MAX;
-        reduce(&mut self.positive_spans, &mut self.positive_buckets, shift)?;
-        reduce(&mut self.negative_spans, &mut self.negative_buckets, shift)?;
-        self.schema = SCHEMA_MAX;
-        Ok(())
-    }
+/// Allocates an empty vector, with an error instead of an abort on failure.
+pub(crate) fn try_with_capacity<T>(capacity: usize) -> Result<Vec<T>> {
+    let mut items = Vec::new();
+    items
+        .try_reserve_exact(capacity)
+        .map_err(|_| ErrorKind::AllocationFailed)?;
+    Ok(items)
+}
+
+/// What the reduction does with one bucket.
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    /// Starts the next reduced bucket.
+    Start,
+    /// Adds to the reduced bucket started last.
+    Merge,
+    /// Ignores the bucket and its delta.
+    Skip,
 }
 
 /// Go `reduceResolution` for delta buckets, merging 2^`shift` buckets into one.
 ///
-/// There is never more output than input read, so both vectors are rewritten
-/// in place.
-fn reduce(spans: &mut Vec<Span>, buckets: &mut Vec<i64>, shift: i32) -> Result<()> {
-    // Go sign-extends shifts of 32 and more, Rust does not allow them.
-    let shift = shift.min(31);
-    let (mut read, mut written, mut spans_written) = (0, 0, 0);
-    // Bucket indexes wrap on corrupt spans, like Go's int32.
-    let (mut index, mut last_target) = (0i32, 0i32);
-    // Absolute counts of the last bucket read and the last bucket written.
-    let (mut count, mut target_count) = (0i64, 0i64);
-    for n in 0..spans.len() {
-        let span = spans[n];
-        if n > 0 && span.offset < 0 {
-            return Err(ErrorKind::InvalidData("negative histogram span offset").into());
-        }
-        index = index.wrapping_add(span.offset);
-        for _ in 0..span.length {
-            let target = (index.wrapping_sub(1) >> shift).wrapping_add(1);
-            let delta = buckets[read];
-            read += 1;
-            index = index.wrapping_add(1);
-            if spans_written > 0 && target == last_target {
-                count = count.wrapping_add(delta);
-                target_count = target_count.wrapping_add(count);
-                buckets[written - 1] = buckets[written - 1].wrapping_add(count);
-                continue;
+/// Go does it for every histogram. The outcome of all but the counts depends
+/// only on the spans, so it is computed once per chunk here.
+#[derive(Clone, Debug)]
+pub(crate) struct Reduction {
+    /// One step per bucket.
+    steps: Vec<Step>,
+    /// Number of reduced buckets.
+    reduced: usize,
+}
+
+impl Reduction {
+    /// Returns the reduced spans too. `spans` must describe exactly `buckets`
+    /// buckets.
+    pub(crate) fn new(spans: &[Span], buckets: usize, shift: i32) -> Result<(Vec<Span>, Self)> {
+        // Go sign-extends shifts of 32 and more, Rust does not allow them.
+        let shift = shift.min(31);
+        let mut steps = try_with_capacity(buckets)?;
+        // A span never becomes more than one, and an empty one disappears.
+        let mut reduced_spans: Vec<Span> = try_with_capacity(spans.len().min(buckets))?;
+        let mut reduced = 0;
+        // Bucket indexes wrap on corrupt spans, like Go's int32.
+        let (mut index, mut last_target) = (0i32, 0i32);
+        for (n, span) in spans.iter().enumerate() {
+            if n > 0 && span.offset < 0 {
+                return Err(ErrorKind::InvalidData("negative histogram span offset").into());
             }
-            if spans_written == 0 {
-                spans[0] = Span {
-                    offset: target,
-                    length: 1,
-                };
-                spans_written = 1;
-            } else if target == last_target.wrapping_add(1) {
-                spans[spans_written - 1].length += 1;
-            } else if target > last_target {
-                spans[spans_written] = Span {
-                    offset: target.wrapping_sub(last_target).wrapping_sub(1),
-                    length: 1,
-                };
-                spans_written += 1;
-            } else {
-                // Only a wrapped index goes backwards. Go has no branch for
-                // it either, and ignores the bucket and its delta.
-                continue;
+            index = index.wrapping_add(span.offset);
+            for _ in 0..span.length {
+                let target = (index.wrapping_sub(1) >> shift).wrapping_add(1);
+                index = index.wrapping_add(1);
+                match reduced_spans.last_mut() {
+                    None => reduced_spans.push(Span {
+                        offset: target,
+                        length: 1,
+                    }),
+                    Some(_) if target == last_target => {
+                        steps.push(Step::Merge);
+                        continue;
+                    }
+                    Some(last) if target == last_target.wrapping_add(1) => last.length += 1,
+                    Some(_) if target > last_target => reduced_spans.push(Span {
+                        offset: target.wrapping_sub(last_target).wrapping_sub(1),
+                        length: 1,
+                    }),
+                    // Only a wrapped index goes backwards. Go has no branch for
+                    // it either, and ignores the bucket and its delta.
+                    Some(_) => {
+                        steps.push(Step::Skip);
+                        continue;
+                    }
+                }
+                steps.push(Step::Start);
+                reduced += 1;
+                last_target = target;
             }
-            last_target = target;
-            count = count.wrapping_add(delta);
-            buckets[written] = count.wrapping_sub(target_count);
-            written += 1;
-            target_count = count;
         }
+        Ok((reduced_spans, Self { steps, reduced }))
     }
-    spans.truncate(spans_written);
-    buckets.truncate(written);
-    Ok(())
+
+    /// Reduces the buckets of one histogram.
+    pub(crate) fn apply(&self, buckets: &[i64]) -> Result<Vec<i64>> {
+        let mut output = try_with_capacity(self.reduced)?;
+        // Absolute counts of the last bucket read and the last reduced bucket.
+        let (mut count, mut reduced_count) = (0i64, 0i64);
+        for (step, &delta) in self.steps.iter().zip(buckets) {
+            match step {
+                Step::Start => {
+                    count = count.wrapping_add(delta);
+                    output.push(count.wrapping_sub(reduced_count));
+                    reduced_count = count;
+                }
+                Step::Merge => {
+                    count = count.wrapping_add(delta);
+                    reduced_count = reduced_count.wrapping_add(count);
+                    if let Some(last) = output.last_mut() {
+                        *last = last.wrapping_add(count);
+                    }
+                }
+                Step::Skip => {}
+            }
+        }
+        Ok(output)
+    }
 }
 
 #[cfg(test)]
@@ -164,59 +201,28 @@ mod tests {
     }
 
     #[test]
-    fn supported_schemas_are_not_reduced() {
-        for schema in [-53, -9, 0, 8] {
-            let histogram = Histogram {
-                schema,
-                positive_spans: vec![span(1, 1), span(-1, 1)],
-                positive_buckets: vec![1, 1],
-                ..Default::default()
-            };
-            let mut reduced = histogram.clone();
-            reduced.reduce_reserved_resolution().unwrap();
-            assert_eq!(reduced, histogram);
-        }
-    }
+    fn buckets_merge_into_the_reduced_spans() {
+        // Absolute counts 1, 2, 3, 4, 5 at indexes 0 to 4: index 0 stays alone,
+        // 1 and 2 merge, 3 and 4 merge, to 1, 5, 9.
+        let (spans, reduction) = Reduction::new(&[span(0, 5)], 5, 1).unwrap();
+        assert_eq!(spans, [span(0, 3)]);
+        assert_eq!(reduction.apply(&[1; 5]).unwrap(), [1, 4, 4]);
+        // The same reduction applies to other counts: 5, 4, 3, 2, 1.
+        assert_eq!(reduction.apply(&[5, -1, -1, -1, -1]).unwrap(), [5, 2, -4]);
 
-    #[test]
-    fn reserved_schemas_reduce_both_sides_in_place() {
-        let mut histogram = Histogram {
-            schema: 9,
-            count: 42,
-            // Absolute counts 1, 2, 3, 4, 5 at indexes 0 to 4.
-            positive_spans: vec![span(0, 5)],
-            positive_buckets: vec![1; 5],
-            // Absolute counts 4, 1 at indexes 1 and 8.
-            negative_spans: vec![span(1, 1), span(6, 1)],
-            negative_buckets: vec![4, -3],
-            ..Default::default()
-        };
-        let storage = histogram.positive_buckets.as_ptr();
-        histogram.reduce_reserved_resolution().unwrap();
-        assert_eq!(histogram.schema, 8);
-        assert_eq!(histogram.count, 42);
-        // Index 0 stays alone, 1 and 2 merge, 3 and 4 merge: 1, 5, 9.
-        assert_eq!(histogram.positive_spans, [span(0, 3)]);
-        assert_eq!(histogram.positive_buckets, [1, 4, 4]);
-        assert_eq!(histogram.positive_buckets.as_ptr(), storage);
-        assert_eq!(histogram.negative_spans, [span(1, 1), span(2, 1)]);
-        assert_eq!(histogram.negative_buckets, [4, -3]);
+        // Absolute counts 4, 1 at indexes 1 and 8, with an empty span between.
+        let spans = [span(1, 1), span(2, 0), span(4, 1)];
+        let (spans, reduction) = Reduction::new(&spans, 2, 1).unwrap();
+        assert_eq!(spans, [span(1, 1), span(2, 1)]);
+        assert_eq!(reduction.apply(&[4, -3]).unwrap(), [4, -3]);
     }
 
     #[test]
     fn negative_span_gaps_cannot_be_reduced() {
-        let mut histogram = Histogram {
-            schema: 9,
-            negative_spans: vec![span(0, 1), span(-1, 1)],
-            negative_buckets: vec![1, 1],
-            ..Default::default()
-        };
+        let error = Reduction::new(&[span(0, 1), span(-1, 1)], 2, 1).unwrap_err();
         assert!(matches!(
-            histogram
-                .reduce_reserved_resolution()
-                .as_ref()
-                .map_err(|e| e.kind()),
-            Err(ErrorKind::InvalidData(_))
+            error.kind(),
+            ErrorKind::InvalidData("negative histogram span offset")
         ));
     }
 }

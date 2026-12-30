@@ -2,7 +2,7 @@
 #[path = "support/zst.rs"]
 mod zst;
 
-use std::num::NonZeroI64;
+use std::{num::NonZeroI64, sync::Arc};
 
 use prometheus_tsdb::{
     ChunkEncoding, ChunkSamples, CounterResetHint, EncodedChunk, ErrorKind, Histogram,
@@ -142,6 +142,47 @@ fn owned_chunks_move_their_payload_into_the_iterator() {
             .map(Result::unwrap)
             .collect();
         assert_eq!(decoded, case.samples, "{}", case.name);
+    }
+}
+
+#[test]
+fn samples_share_the_layout_of_their_chunk() {
+    for name in ["exponential_120", "custom_120", "reserved_120"] {
+        for case in cases().iter().filter(|case| case.name == name) {
+            let payload = case.payload();
+            let samples: Vec<_> = ChunkSamples::new(case.encoding(), &payload)
+                .unwrap()
+                .map(|sample| sample.unwrap().value.as_histogram().unwrap().clone())
+                .collect();
+            for pair in samples.windows(2) {
+                let [a, b] = pair else { unreachable!() };
+                assert!(Arc::ptr_eq(&a.positive_spans, &b.positive_spans));
+                assert!(Arc::ptr_eq(&a.negative_spans, &b.negative_spans));
+                assert!(Arc::ptr_eq(&a.custom_values, &b.custom_values));
+            }
+        }
+    }
+}
+
+/// Empty spans take no bits after the first sample. When each sample copied or
+/// reduced them, this chunk of 64 KiB took 64 GiB of copies and minutes.
+#[test]
+fn empty_spans_cost_nothing_in_later_samples() {
+    const SPANS: usize = 130_000;
+    // A zero threshold and all of the samples are zero bits.
+    for (schema, spans) in [("0", SPANS), ("110001001", 0)] {
+        let layout = format!("00000000{schema}111110{SPANS:018b}");
+        let bits = layout.len() + 2 * SPANS + 1 + 3 + 64 + 4 * 65_534;
+        let mut payload = vec![0xff, 0xff, 0];
+        payload.extend(packed(&layout));
+        payload.resize(3 + bits.div_ceil(8), 0);
+        assert!(payload.len() < 65_536);
+        let mut count = 0;
+        for sample in HistogramSamples::new(&payload).unwrap() {
+            assert_eq!(sample.unwrap().value.positive_spans.len(), spans);
+            count += 1;
+        }
+        assert_eq!(count, 65_535);
     }
 }
 
